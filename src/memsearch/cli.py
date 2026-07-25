@@ -1391,7 +1391,7 @@ def skills_group() -> None:
 
 @skills_group.command("distill")
 @click.option(
-    "--plugin", required=True, help="Plugin platform name (claude-code, codex, opencode, openclaw, antigravity)."
+    "--plugin", required=True, help="Plugin platform name (claude-code, codex, opencode, openclaw, antigravity, pi)."
 )
 @click.option("--force", is_flag=True, help="Run even if input is unchanged or not yet due.")
 def skills_distill(plugin: str, force: bool) -> None:
