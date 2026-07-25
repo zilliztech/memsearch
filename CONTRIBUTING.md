@@ -102,10 +102,15 @@ plugins/
 │   ├── skills.ts           # Packaged Skill registration
 │   ├── scripts/            # capture.py (durable capture), opencode_turns.py, parse-transcript.py
 │   └── skills/             # memory-recall, memory-config, memory-to-skill
-└── codex/                  # Codex plugin (shell hooks + SKILL.md)
-    ├── hooks/              # SessionStart, Stop, UserPromptSubmit
-    ├── skills/             # memory-recall skill
-    └── scripts/            # install.sh, parse-rollout.sh, derive-collection.sh
+├── codex/                  # Codex plugin (shell hooks + SKILL.md)
+│   ├── hooks/              # SessionStart, Stop, UserPromptSubmit
+│   ├── skills/             # memory-recall skill
+│   └── scripts/            # install.sh, parse-rollout.sh, derive-collection.sh
+└── pi/                     # pi plugin (TypeScript, registerTool)
+    ├── index.ts            # memory_search/get/transcript tools + lifecycle hooks
+    ├── transcript.py       # pi JSONL parser, tree-aware (L3)
+    ├── skills/             # memory-recall, memory-config, memory-to-skill
+    └── scripts/            # derive-collection.sh
 
 evaluation/                 # Embedding provider benchmark (platform-agnostic)
 tests/                      # pytest test suite
@@ -159,6 +164,16 @@ and capture/recovery behavior.
 bash plugins/codex/scripts/install.sh   # copies skill + generates hooks.json
 codex --yolo                             # test with sandbox disabled
 ```
+
+### pi
+
+```bash
+pi -e ./plugins/pi     # load the package for one run, without installing
+cd plugins/pi && npm test
+```
+
+TypeScript loads natively — no compilation step. Note that `pi install -l`
+writes to project settings, which pi ignores until the project is trusted.
 
 ## Documentation
 

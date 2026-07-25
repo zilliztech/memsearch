@@ -122,6 +122,7 @@ When modifying hooks/skills, keep in mind:
 | **DeepSeek Harness plugin** | `plugins/dsh/package.json` | npm (`@zilliz/memsearch-dsh`, trusted publishing via `release-dsh.yml`) |
 | **OpenClaw plugin** | `plugins/openclaw/package.json` | ClawHub (`clawhub package publish`) |
 | **OpenCode plugin** | `plugins/opencode/package.json` | npm (`@zilliz/memsearch-opencode`, trusted publishing via `release.yml`) |
+| **pi plugin** | `plugins/pi/package.json` | npm (`@zilliz/memsearch-pi`) |
 
 Use the repository-local `$release-memsearch` skill for release operations. See
 `CLAUDE.local.md` for machine-specific development and published-artifact E2E rules.

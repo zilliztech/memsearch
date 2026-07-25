@@ -6,7 +6,7 @@ This page explains the technical architecture and key implementation decisions b
 
 ## Cross-Platform Memory Sharing
 
-memsearch provides plugins for [Claude Code](platforms/claude-code/index.md), [Codex](platforms/codex/index.md), [Antigravity](platforms/antigravity/index.md), [DeepSeek Harness](platforms/dsh/index.md), [OpenClaw](platforms/openclaw/index.md), [OpenCode](platforms/opencode/index.md), and [WorkBuddy](platforms/workbuddy.md). All plugins write to the same markdown format and use the same Milvus index, making memories portable across platforms.
+memsearch provides plugins for [Claude Code](platforms/claude-code/index.md), [Codex](platforms/codex/index.md), [Antigravity](platforms/antigravity/index.md), [DeepSeek Harness](platforms/dsh/index.md), [OpenClaw](platforms/openclaw/index.md), [OpenCode](platforms/opencode/index.md), [pi](platforms/pi/index.md), and [WorkBuddy](platforms/workbuddy.md). All plugins write to the same markdown format and use the same Milvus index, making memories portable across platforms.
 
 ```mermaid
 graph TB
