@@ -17,7 +17,7 @@ Pick your platform, install the plugin, and you're done. memsearch captures conv
 |----------|---------|----------|
 | [**Claude Code**](../platforms/claude-code/index.md) | Marketplace or `--plugin-dir` | Most mature |
 | [**Codex**](../platforms/codex/index.md) | `bash install.sh` | Stable |
-| [**Antigravity**](../platforms/antigravity/index.md) | Source checkout + `agy plugin install` | New |
+| [**Antigravity**](../platforms/antigravity/index.md) | PyPI + GitHub URL | New |
 | [**DeepSeek Harness**](../platforms/dsh/index.md) | `dsh plugin --profile <name> add @zilliz/memsearch-dsh` · [Models page key setup](../platforms/dsh/installation.md#native-summary-credentials) | Stable |
 | [**OpenClaw**](../platforms/openclaw/index.md) | `openclaw plugins install --force` + hook permissions | Stable |
 | [**OpenCode**](../platforms/opencode/index.md) | `opencode plugin add @zilliz/memsearch-opencode` | Stable |
