@@ -115,6 +115,12 @@ hook group. Strict native validation passed and installed files matched the
 source bundle (29 files). This is source-install verification, separate from a published
 release acceptance run.
 
+On 2026-11-30, `agy plugin install` also installed the plugin directly from the
+feature branch's GitHub subdirectory URL in a fresh private HOME. It discovered
+all three skills, the helper agent, and the hook group; all 29 bundle files
+matched commit `6f1d6d95`. This verifies remote plugin delivery. Acceptance of
+the PyPI installation follows publication of the core with Antigravity support.
+
 Zilliz Cloud acceptance is deferred by agreement because the available test
 endpoint could not be reached. Desktop, macOS, and Windows interfaces were
 not exercised on this Linux host.

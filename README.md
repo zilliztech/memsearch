@@ -119,13 +119,11 @@ $memory-recall what did we discuss about deployment?
 <details open>
 <summary><h3>For Antigravity Users</h3></summary>
 
-Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), sign in, and install MemSearch from a checkout:
+Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), sign in, then install MemSearch:
 
 ```bash
-git clone https://github.com/zilliztech/memsearch.git
-cd memsearch
-uv tool install --force ".[onnx]"
-agy plugin install ./plugins/antigravity
+uv tool install --upgrade "memsearch[onnx]"
+agy plugin install https://github.com/zilliztech/memsearch/tree/main/plugins/antigravity
 ```
 
 Start a new Antigravity conversation in your project. Completed turns are summarized with **Gemini 4 Hydrogen Low** and saved to Markdown. Ask about earlier work to search memory, expand a note, or trace it back to the original conversation.

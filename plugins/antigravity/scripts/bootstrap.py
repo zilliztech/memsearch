@@ -40,5 +40,6 @@ def require_core() -> None:
 
     if not hasattr(PluginsConfig(), "antigravity") or "antigravity" not in _PARSERS:
         raise RuntimeError(
-            "Install MemSearch from the Antigravity source checkout with uv tool install --force '/path/to/checkout[onnx]'."
+            "Upgrade MemSearch with uv tool install --upgrade 'memsearch[onnx]'. "
+            "For source development, install the core from the same checkout as the plugin."
         )

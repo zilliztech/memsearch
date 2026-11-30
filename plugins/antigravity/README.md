@@ -6,13 +6,11 @@ Hydrogen Low summaries, progressive recall, and optional background maintenance.
 ## Install
 
 Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), sign in,
-and install the Python core and plugin from the same checkout:
+then install the Python core from PyPI and the plugin from GitHub:
 
 ```bash
-git clone https://github.com/zilliztech/memsearch.git
-cd memsearch
-uv tool install --force ".[onnx]"
-agy plugin install ./plugins/antigravity
+uv tool install --upgrade "memsearch[onnx]"
+agy plugin install https://github.com/zilliztech/memsearch/tree/main/plugins/antigravity
 ```
 
 Start a new conversation in your project. After a completed turn, check
@@ -38,3 +36,4 @@ shared MemSearch maintenance system. Enable them with `memory-config` or
 
 [Installation and configuration](../../docs/platforms/antigravity/installation.md)
 · [Architecture](../../docs/platforms/antigravity/how-it-works.md)
+· [Development](../../docs/platforms/antigravity/development.md)

@@ -15,25 +15,22 @@ Confirm that your account can use the summary model:
 agy -p "Reply with OK" --model gemini-4-hydrogen-low
 ```
 
-## Install from a checkout
+## Install
 
-Install the Python core and plugin from the same checkout:
+Install the Python core from PyPI and the plugin from GitHub:
 
 ```bash
-git clone https://github.com/zilliztech/memsearch.git
-cd memsearch
-uv tool install --force ".[onnx]"
-agy plugin install ./plugins/antigravity
-agy plugin list
+uv tool install --upgrade "memsearch[onnx]"
+agy plugin install https://github.com/zilliztech/memsearch/tree/main/plugins/antigravity
 ```
 
-Start a new conversation in your project. The installed package contains its
-hooks, skills, prompts, and native helper agent. Antigravity manages the plugin
-through its Customizations panel or `/plugin` in the CLI.
+Antigravity downloads and installs the plugin directory automatically. Check
+that MemSearch is enabled with `agy plugin list`, then start a new conversation
+in your project. The installed package contains its hooks, skills, prompts,
+and native helper agent. Manage it through Antigravity's Customizations panel
+or `/plugin` in the CLI.
 
-For project-local development, place the plugin directory under
-`.agents/plugins/memsearch/` in an isolated project. Keep a single active copy
-of the plugin in that project.
+For a source checkout or project-local testing, see [Development](development.md).
 
 ## Check capture and recall
 
@@ -111,7 +108,7 @@ health, and pending background work.
 - **Notes exist but search misses them:** inspect `.memsearch/.index-state.json`
   and confirm the embedding provider and database are reachable. The Markdown
   notes remain available while indexing is retried.
-- **Configuration reports an unknown platform:** install the core from the same
-  checkout as the plugin using the command above.
+- **Configuration reports an unknown platform:** upgrade the core with
+  `uv tool install --upgrade "memsearch[onnx]"` and start a new conversation.
 - **Original conversation is unavailable:** the Markdown summary can still be
   recalled. Transcript drill-down requires the source file named in its anchor.

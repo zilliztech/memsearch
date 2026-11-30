@@ -49,11 +49,11 @@ codex --yolo
 
 Automatic Markdown memory, Hydrogen Low summaries using your Antigravity login, and skill-based search across sessions.
 
-Install the plugin from a source checkout:
+Install the Python core from PyPI and the plugin from GitHub:
 
 ```bash
-uv tool install --force ".[onnx]"
-agy plugin install ./plugins/antigravity
+uv tool install --upgrade "memsearch[onnx]"
+agy plugin install https://github.com/zilliztech/memsearch/tree/main/plugins/antigravity
 ```
 
 [:octicons-arrow-right-24: Antigravity setup](platforms/antigravity/installation.md){ .md-button }

@@ -60,6 +60,7 @@ nav:
     - Overview: platforms/antigravity/index.md
     - Installation: platforms/antigravity/installation.md
     - How It Works: platforms/antigravity/how-it-works.md
+    - Development: platforms/antigravity/development.md
   - DeepSeek Harness Plugin:
     - Overview: platforms/dsh/index.md
     - Installation: platforms/dsh/installation.md

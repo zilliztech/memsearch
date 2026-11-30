@@ -10,10 +10,16 @@ Inspect individual settings with `memsearch config get <key>`. Avoid printing
 whole configurations or credentials. Check the host with `agy --help` and the
 bundle with `agy plugin validate /path/to/plugins/antigravity`.
 
-This integration initially requires core installed from its source checkout:
-`uv tool install --force '/path/to/memsearch[onnx]'`. Use the same checkout for
-the plugin. Do not replace it with a published release that lacks Antigravity
-config and transcript support. No automatic package install occurs in hooks.
+Install or upgrade the core and plugin with:
+
+```bash
+uv tool install --upgrade "memsearch[onnx]"
+agy plugin install https://github.com/zilliztech/memsearch/tree/main/plugins/antigravity
+```
+
+For source development, install both from the same checkout as described in
+the [development guide](https://zilliztech.github.io/memsearch/platforms/antigravity/development/).
+Package installation is an explicit setup step; hooks use the installed core.
 
 Run recall and index diagnostics through the plugin's `scripts/runtime.py cli
 --project-dir /absolute/workspace -- <memsearch command>` wrapper. It supplies
