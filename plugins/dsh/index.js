@@ -353,7 +353,7 @@ function indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, milvu
     cwd: projectDir,
     timeout: 120000,
     maxBuffer: 4 * 1024 * 1024,
-    detached: true,
+    detached: process.platform !== 'win32',
     stdio: 'ignore',
     env: { ...process.env, MEMSEARCH_NO_WATCH: '1' },
   }, (error) => {
@@ -381,7 +381,7 @@ function runMaintenance(ctx, projectDir, memsearchDir) {
     cwd: projectDir,
     timeout: MAINTENANCE_TIMEOUT_MS,
     maxBuffer: 4 * 1024 * 1024,
-    detached: true,
+    detached: process.platform !== 'win32',
     stdio: 'ignore',
     env: { ...process.env, MEMSEARCH_NO_WATCH: '1' },
   }, (error) => {
@@ -626,7 +626,7 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
         cwd: projectDir,
         timeout: 60000,
         maxBuffer: 4 * 1024 * 1024,
-        detached: true,
+        detached: process.platform !== 'win32',
         stdio: 'ignore',
         env: { ...process.env, MEMSEARCH_NO_WATCH: '1' },
       }, (error) => {
@@ -654,7 +654,7 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
       // response is success regardless of whether a desktop is present; the
       // path is returned so the client can show it if nothing opens.
       const child = execFile('xdg-open', [dir], {
-        detached: true,
+        detached: process.platform !== 'win32',
         stdio: 'ignore',
         timeout: 10000,
       }, (error) => {

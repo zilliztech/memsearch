@@ -137,3 +137,73 @@ test('command timeout rejects and terminates descendants holding its output pipe
   })
   assert.ok(Date.now() - started < 5000, 'timeout must not wait for a surviving descendant')
 })
+
+test('background spawns disable detached mode on Windows while keeping windowsHide', t => {
+  const root = fixture(t)
+  const memoryDir = join(root, '.memsearch', 'memory')
+  mkdirSync(memoryDir, { recursive: true })
+  writeFileSync(join(memoryDir, '2026-11-30.md'), '# memory\n', 'utf8')
+  const fakeCli = join(root, 'fake-cli.cjs')
+  writeFileSync(fakeCli, 'process.exit(0)\n', 'utf8')
+  const fakePython = detectPythonCmd()
+  assert.ok(fakePython, 'test runner must provide Python 3')
+  const realPython = execCommandSync(fakePython, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim()
+
+  const probe = `
+    import { EventEmitter } from 'node:events'
+    import { createRequire } from 'node:module'
+    const require = createRequire(import.meta.url)
+    const cp = require('node:child_process')
+    const origSpawn = cp.spawn
+    const calls = []
+    cp.spawn = function(cmd, args, opts) {
+      calls.push({ args, detached: opts?.detached, windowsHide: opts?.windowsHide })
+      return origSpawn.call(this, cmd, args, opts)
+    }
+    const { apply, runMaintenance, registerSkillReviewRoutes } = await import(${JSON.stringify(plugin)})
+    const logger = { warn() {}, debug() {} }
+    apply({
+      logger,
+      skills: { register() {}, registerProvider() {} },
+      on() {},
+    }, { captureEnabled: false, summarizeEnabled: false })
+    runMaintenance({ logger }, process.cwd(), ${JSON.stringify(join(root, '.memsearch'))})
+    const routes = {}
+    registerSkillReviewRoutes({
+      logger,
+      get: () => ({ requestRejection: () => undefined }),
+      agents: { get: () => ({ session: { header: { cwd: process.cwd() } } }) },
+    }, { register(route) { routes[route.path] = route } }, JSON.parse(process.env.MEMSEARCH_CMD))
+    const req = Object.assign(new EventEmitter(), { method: 'POST' })
+    const res = { writeHead() {}, end() {} }
+    const done = routes['/memsearch-dsh/skill-review'].handler(req, res)
+    req.emit('data', JSON.stringify({ sessionId: 's1', name: 'sample-skill', action: 'install' }))
+    req.emit('end')
+    await done
+    await new Promise(resolve => setTimeout(resolve, 150))
+    process.stdout.write(JSON.stringify(calls))
+  `
+  const stdout = execFileSync(process.execPath, ['--input-type=module', '--eval', probe], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: root,
+      USERPROFILE: root,
+      MEMSEARCH_CMD: JSON.stringify([process.execPath, fakeCli]),
+      MEMSEARCH_PYTHON: realPython,
+    },
+  })
+  const calls = JSON.parse(stdout)
+  const indexCall = calls.find(call => call.args.includes('index'))
+  const maintCall = calls.find(call => call.args.some(arg => arg.endsWith('maintenance-runner.py')))
+  const installCall = calls.find(call => call.args.includes('install'))
+  assert.ok(indexCall, 'apply warm-index should spawn memsearch index')
+  assert.ok(maintCall, 'runMaintenance should spawn maintenance-runner.py')
+  assert.ok(installCall, 'skill install route should spawn memsearch skills install')
+  const expectDetached = process.platform !== 'win32'
+  for (const [label, call] of [['indexMemory', indexCall], ['runMaintenance', maintCall], ['skillInstall', installCall]]) {
+    assert.equal(call.detached, expectDetached, `${label} detached mismatch`)
+    assert.equal(call.windowsHide, true, `${label} windowsHide must remain true`)
+  }
+})
