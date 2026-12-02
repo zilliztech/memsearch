@@ -90,6 +90,21 @@ export function getRecentMemories(
   return `Recent memories (use memory_search for full search):\n${summary.join("\n")}`;
 }
 
+/**
+ * Journal file date and entry clock for a moment, both in local time.
+ *
+ * `toISOString()` is UTC, so pairing it with a local clock files entries under
+ * the wrong day for part of every day outside UTC — and under a different file
+ * than the shell-hook plugins, which name journals with `date +%Y-%m-%d`.
+ */
+export function journalStamp(now: Date): { date: string; clock: string } {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return {
+    date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+    clock: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
+  };
+}
+
 /** Single-quote a string for safe interpolation into a bash command. */
 export function shellEscape(s: string): string {
   return s.replace(/'/g, "'\\''");

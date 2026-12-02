@@ -31,6 +31,7 @@ import {
   extractLastTurn,
   getRecentMemories,
   isNoiseLine,
+  journalStamp,
   MEMSEARCH_HINT,
   shellEscape,
   tailTruncate,
@@ -439,9 +440,7 @@ async function writeTurnCapture(
   leafId?: string
 ): Promise<void> {
   const { memoryDir, collection } = await getScopeAndCollection(projectDir);
-  const now = new Date();
-  const today = now.toISOString().split("T")[0];
-  const clock = now.toTimeString().slice(0, 5);
+  const { date: today, clock } = journalStamp(new Date());
   const memoryFile = join(memoryDir, `${today}.md`);
 
   const summary = await summarizeTurn(turnText);

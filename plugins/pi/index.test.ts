@@ -10,6 +10,7 @@ import {
   getRecentMemories,
   isDailyJournalFile,
   isNoiseLine,
+  journalStamp,
   shellEscape,
   tailTruncate,
 } from "./context.ts";
@@ -25,6 +26,23 @@ test("only dated journal files are treated as memory", () => {
   assert.equal(isDailyJournalFile("2026-07-25.md"), true);
   assert.equal(isDailyJournalFile("PROJECT.md"), false);
   assert.equal(isDailyJournalFile("2026-7-5.md"), false);
+});
+
+test("journal date and clock both follow local time", () => {
+  // Built from local components, so one of these straddles the UTC day
+  // boundary in every timezone except UTC itself.
+  assert.deepEqual(journalStamp(new Date(2026, 11, 2, 0, 30)), {
+    date: "2026-12-02",
+    clock: "00:30",
+  });
+  assert.deepEqual(journalStamp(new Date(2026, 11, 2, 23, 30)), {
+    date: "2026-12-02",
+    clock: "23:30",
+  });
+  assert.deepEqual(journalStamp(new Date(2026, 0, 5, 9, 7)), {
+    date: "2026-01-05",
+    clock: "09:07",
+  });
 });
 
 test("noise lines cover structure and injected hints", () => {
