@@ -188,6 +188,7 @@ memsearch config set plugins.codex.summarize.model gpt-6-sol
 memsearch config set plugins.antigravity.summarize.model gemini-4-hydrogen-low
 memsearch config set plugins.opencode.summarize.model anthropic/claude-haiku
 memsearch config set plugins.openclaw.summarize.model qwen3-coder
+memsearch config set plugins.pi.summarize.model anthropic/claude-haiku
 ```
 
 To route plugin summarization through a memsearch-managed API provider, define a

@@ -75,6 +75,11 @@ nav:
     - Installation: platforms/opencode/installation.md
     - How It Works: platforms/opencode/how-it-works.md
     - Memory Tools: platforms/opencode/memory-tools.md
+  - pi Plugin:
+    - Overview: platforms/pi/index.md
+    - Installation: platforms/pi/installation.md
+    - How It Works: platforms/pi/how-it-works.md
+    - Memory Tools: platforms/pi/memory-tools.md
   - WorkBuddy Plugin: platforms/workbuddy.md
   - For Agent Developers:
     - CLI Reference: cli.md

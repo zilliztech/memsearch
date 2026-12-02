@@ -1168,6 +1168,7 @@ def config_init(project: bool) -> None:
         "opencode": {"summarize": {}, "project_review": {}, "user_profile": {}},
         "openclaw": {"summarize": {}, "project_review": {}, "user_profile": {}},
         "antigravity": {"summarize": {}, "project_review": {}, "user_profile": {}, "memory_to_skill": {}},
+        "pi": {"summarize": {}, "project_review": {}, "user_profile": {}},
     }
     result["plugins"]["claude-code"]["summarize"]["enabled"] = click.confirm(
         "  Claude Code automatic summaries enabled",
@@ -1230,6 +1231,18 @@ def config_init(project: bool) -> None:
         default=antigravity.summarize.model
         or ("gemini-4-hydrogen-low" if section["provider"] in {"", "native"} else ""),
     )
+    result["plugins"]["pi"]["summarize"]["enabled"] = click.confirm(
+        "  pi automatic summaries enabled",
+        default=current.plugins.pi.summarize.enabled,
+    )
+    result["plugins"]["pi"]["summarize"]["provider"] = click.prompt(
+        "  pi summarize provider",
+        default=current.plugins.pi.summarize.provider,
+    )
+    result["plugins"]["pi"]["summarize"]["model"] = click.prompt(
+        "  pi summarize model",
+        default=current.plugins.pi.summarize.model,
+    )
 
     click.echo("\n── Advanced maintenance ──")
     click.echo("  Disabled by default. Configure provider/model if you enable these tasks.")
@@ -1239,6 +1252,7 @@ def config_init(project: bool) -> None:
         ("opencode", "OpenCode", current.plugins.opencode),
         ("openclaw", "OpenClaw", current.plugins.openclaw),
         ("antigravity", "Antigravity", antigravity),
+        ("pi", "pi", current.plugins.pi),
     ]:
         for task_name, task_label in [("project_review", "project review"), ("user_profile", "user profile")]:
             task = getattr(current_platform, task_name)
@@ -1391,7 +1405,7 @@ def skills_group() -> None:
 
 @skills_group.command("distill")
 @click.option(
-    "--plugin", required=True, help="Plugin platform name (claude-code, codex, opencode, openclaw, antigravity)."
+    "--plugin", required=True, help="Plugin platform name (claude-code, codex, opencode, openclaw, antigravity, pi)."
 )
 @click.option("--force", is_flag=True, help="Run even if input is unchanged or not yet due.")
 def skills_distill(plugin: str, force: bool) -> None:
