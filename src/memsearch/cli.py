@@ -844,7 +844,7 @@ def compact(
 
 
 @cli.command()
-@click.option("--plugin", required=True, help="Plugin platform name (e.g. claude-code, workbuddy).")
+@click.option("--plugin", required=True, help="Plugin platform name (e.g. claude-code, workbuddy, pi).")
 @click.option("--agent-name", default="", help="Agent display name for the summarize prompt.")
 def summarize(plugin: str, agent_name: str) -> None:
     """Summarize stdin using a configured memsearch-managed LLM provider."""
@@ -1168,6 +1168,7 @@ def config_init(project: bool) -> None:
         "opencode": {"summarize": {}, "project_review": {}, "user_profile": {}},
         "openclaw": {"summarize": {}, "project_review": {}, "user_profile": {}},
         "antigravity": {"summarize": {}, "project_review": {}, "user_profile": {}, "memory_to_skill": {}},
+        "pi": {"summarize": {}, "project_review": {}, "user_profile": {}, "memory_to_skill": {}},
     }
     result["plugins"]["claude-code"]["summarize"]["enabled"] = click.confirm(
         "  Claude Code automatic summaries enabled",
@@ -1230,6 +1231,13 @@ def config_init(project: bool) -> None:
         default=antigravity.summarize.model
         or ("gemini-4-hydrogen-low" if section["provider"] in {"", "native"} else ""),
     )
+    pi = current.plugins.pi
+    section = result["plugins"]["pi"]["summarize"]
+    section["enabled"] = click.confirm("  Pi automatic summaries enabled", default=pi.summarize.enabled)
+    section["provider"] = click.prompt("  Pi summarize provider", default=pi.summarize.provider or "native")
+    # Pi summarizes in-process with the session model by default; a model here
+    # is an optional cheaper override, so it stays empty unless the user asks.
+    section["model"] = click.prompt("  Pi summarize model", default=pi.summarize.model)
 
     click.echo("\n── Advanced maintenance ──")
     click.echo("  Disabled by default. Configure provider/model if you enable these tasks.")
@@ -1239,6 +1247,7 @@ def config_init(project: bool) -> None:
         ("opencode", "OpenCode", current.plugins.opencode),
         ("openclaw", "OpenClaw", current.plugins.openclaw),
         ("antigravity", "Antigravity", antigravity),
+        ("pi", "Pi", pi),
     ]:
         for task_name, task_label in [("project_review", "project review"), ("user_profile", "user profile")]:
             task = getattr(current_platform, task_name)
@@ -1272,6 +1281,18 @@ def config_init(project: bool) -> None:
     section["input_dir"] = click.prompt("  Antigravity memory to skill input dir", default=task.input_dir)
     section["min_occurrences"] = click.prompt(
         "  Antigravity memory to skill min occurrences", default=task.min_occurrences, type=int
+    )
+    task = pi.memory_to_skill
+    section = result["plugins"]["pi"]["memory_to_skill"]
+    section["enabled"] = click.confirm("  Pi memory to skill enabled", default=task.enabled)
+    section["provider"] = click.prompt("  Pi memory to skill provider", default=task.provider)
+    section["model"] = click.prompt("  Pi memory to skill model", default=task.model)
+    section["min_interval_hours"] = click.prompt(
+        "  Pi memory to skill min interval hours", default=task.min_interval_hours, type=int
+    )
+    section["input_dir"] = click.prompt("  Pi memory to skill input dir", default=task.input_dir)
+    section["min_occurrences"] = click.prompt(
+        "  Pi memory to skill min occurrences", default=task.min_occurrences, type=int
     )
 
     # Prompts
@@ -1391,7 +1412,9 @@ def skills_group() -> None:
 
 @skills_group.command("distill")
 @click.option(
-    "--plugin", required=True, help="Plugin platform name (claude-code, codex, opencode, openclaw, antigravity)."
+    "--plugin",
+    required=True,
+    help="Plugin platform name (claude-code, codex, opencode, openclaw, dsh, antigravity, pi).",
 )
 @click.option("--force", is_flag=True, help="Run even if input is unchanged or not yet due.")
 def skills_distill(plugin: str, force: bool) -> None:
@@ -1536,7 +1559,8 @@ def transcript_cmd(path: str, turn: str | None, context: int, json_output: bool,
 
     L3 of progressive recall (search -> expand -> transcript): pass the transcript
     path from a journal anchor to recover the exact commands, flags, and paths the
-    journal summary drops. Auto-detects Claude Code / Codex / OpenClaw / WorkBuddy / Antigravity formats.
+    journal summary drops. Auto-detects Claude Code / Codex / OpenClaw (also used by Pi
+    session logs) / WorkBuddy / Antigravity formats.
     """
     from . import transcript as transcript_mod
 

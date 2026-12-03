@@ -47,6 +47,10 @@ def test_default_config():
     assert cfg.plugins.codex.user_profile.output_file == ".memsearch/USER.md"
     assert cfg.plugins.dsh.summarize.provider == ""
     assert cfg.plugins.dsh.summarize.model == ""
+    assert cfg.plugins.pi.summarize.enabled is True
+    assert cfg.plugins.pi.project_review.enabled is False
+    assert cfg.plugins.pi.project_review.input_dir == ".memsearch/memory"
+    assert cfg.plugins.pi.memory_to_skill.min_occurrences == 3
 
 
 def test_load_toml_file(tmp_path: Path):
@@ -697,3 +701,24 @@ def test_dict_to_config_accepts_empty_section_dicts() -> None:
     assert cfg.embedding.provider == "openai"
     assert cfg.milvus.collection == "memsearch_chunks"
     assert cfg.watch.debounce_ms == 1500
+
+
+def test_pi_plugin_config_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The pi platform is addressable through plugins.pi.* dotted keys."""
+    cfg_path = tmp_path / "config.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", tmp_path / "nope.toml")
+
+    set_config_value("plugins.pi.summarize.provider", "native")
+    set_config_value("plugins.pi.summarize.model", "anthropic/claude-haiku-4-5")
+    set_config_value("plugins.pi.user_profile.enabled", True)
+
+    cfg = resolve_config()
+    assert cfg.plugins.pi.summarize.provider == "native"
+    assert cfg.plugins.pi.summarize.model == "anthropic/claude-haiku-4-5"
+    assert cfg.plugins.pi.user_profile.enabled is True
+    assert cfg.plugins.pi.user_profile.output_file == ".memsearch/USER.md"
+    assert get_config_value("plugins.pi.summarize.model", cfg) == "anthropic/claude-haiku-4-5"
+
+    saved = load_config_file(cfg_path)
+    assert saved["plugins"]["pi"]["summarize"]["model"] == "anthropic/claude-haiku-4-5"

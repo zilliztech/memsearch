@@ -28,11 +28,13 @@ matching your current environment:
 - OpenCode → `references/opencode.md`
 - DeepSeek Harness → `references/dsh.md`
 - Antigravity → `references/antigravity.md`
+- Pi → `references/pi.md`
 
 If you are unsure which agent you are, check these environment markers:
 `DSH_HOME`/`~/.dsh` → DeepSeek Harness; `CODEX_HOME`/`~/.codex` → Codex;
 `~/.openclaw` → OpenClaw; `~/.config/opencode` → OpenCode;
-`CODEBUDDY_PLUGIN_ROOT` in WorkBuddy → WorkBuddy; `CLAUDE_PLUGIN_ROOT` in Claude Code → Claude Code.
+`CODEBUDDY_PLUGIN_ROOT` in WorkBuddy → WorkBuddy; `CLAUDE_PLUGIN_ROOT` in Claude Code → Claude Code;
+`~/.pi/agent` → Pi.
 
 Read that platform file before performing platform-specific diagnosis or
 configuration. Do not read the other platform files.
