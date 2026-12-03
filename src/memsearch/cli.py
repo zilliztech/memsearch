@@ -1559,7 +1559,8 @@ def transcript_cmd(path: str, turn: str | None, context: int, json_output: bool,
 
     L3 of progressive recall (search -> expand -> transcript): pass the transcript
     path from a journal anchor to recover the exact commands, flags, and paths the
-    journal summary drops. Auto-detects Claude Code / Codex / OpenClaw / WorkBuddy / Antigravity formats.
+    journal summary drops. Auto-detects Claude Code / Codex / OpenClaw (also used by Pi
+    session logs) / WorkBuddy / Antigravity formats.
     """
     from . import transcript as transcript_mod
 
