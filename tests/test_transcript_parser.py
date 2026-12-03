@@ -186,7 +186,9 @@ def test_pi_session_header_uses_the_shared_openclaw_reader(tmp_path: Path, versi
     same header, so both are read by the same shape-based reader."""
     p = _write(
         tmp_path / f"pi-v{version}.jsonl",
-        _pi_session([_pi_message("aaaaaaaa", None, {"role": "user", "content": "hi"})], dict(_PI_HEADER, version=version)),
+        _pi_session(
+            [_pi_message("aaaaaaaa", None, {"role": "user", "content": "hi"})], dict(_PI_HEADER, version=version)
+        ),
     )
     assert tr.detect_format(tr._load_jsonl(p)) == "openclaw"
 
@@ -345,7 +347,9 @@ def test_pi_keeps_history_in_file_order_after_rewind(tmp_path: Path) -> None:
                 ),
                 _pi_message("u3aaaaaa", "a1aaaaaa", {"role": "user", "content": "second question"}),
                 _pi_message(
-                    "a3aaaaaa", "u3aaaaaa", {"role": "assistant", "content": [{"type": "text", "text": "second answer"}]}
+                    "a3aaaaaa",
+                    "u3aaaaaa",
+                    {"role": "assistant", "content": [{"type": "text", "text": "second answer"}]},
                 ),
             ]
         ),
