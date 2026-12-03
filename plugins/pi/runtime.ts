@@ -9,6 +9,8 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 export type Command = readonly [string, ...string[]];
 
 const CLI_TIMEOUT_MS = 120_000;
+/** The first index downloads the embedding model (bge-m3 ≈ 2.2 GB), so it gets its own budget. */
+const INDEX_TIMEOUT_MS = 900_000;
 const MAX_BUFFER = 2 * 1024 * 1024;
 
 function findExecutable(name: string, directories: string[]): string | undefined {
@@ -136,10 +138,49 @@ export function redacted(commandName: string | undefined): string {
   return `MemSearch ${commandName ?? "command"} failed; check CLI/configuration and .memsearch/.index-state.json.`;
 }
 
-/** Keep the plugin's zero-config embedding default without writing shared configuration. */
+/**
+ * Whether a TOML document pins the embedding provider.
+ *
+ * Section-aware on purpose: a config that only sets `[milvus]` or `[plugins.*]`
+ * must not be mistaken for "the user chose an embedding provider", or the
+ * plugin would index with the core default (OpenAI) and fail without a key.
+ */
+function tomlSetsEmbeddingProvider(text: string): boolean {
+  let section = "";
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/(^|\s)#.*$/, "").trim();
+    if (!line) continue;
+    const header = /^\[\s*([^\]]+?)\s*\]$/.exec(line);
+    if (header) {
+      section = header[1];
+      continue;
+    }
+    if (/^embedding\s*=\s*\{[^}]*\bprovider\s*=/i.test(line)) return true;
+    const key = /^([A-Za-z0-9_.\-"]+)\s*=/.exec(line);
+    if (!key) continue;
+    const name = key[1].replace(/"/g, "");
+    if (name === "embedding.provider") return true;
+    if (section === "embedding" && name === "provider") return true;
+  }
+  return false;
+}
+
+/**
+ * Keep the plugin's zero-config embedding default without writing shared
+ * configuration: pin ONNX unless the user's own config names an embedding
+ * provider (a config that merely exists is not a choice).
+ */
 export function embeddingArgs(root: string): string[] {
-  return !existsSync(join(homedir(), ".memsearch/config.toml")) && !existsSync(join(root, ".memsearch.toml"))
-    ? ["--provider", "onnx"] : [];
+  for (const path of [join(homedir(), ".memsearch/config.toml"), join(root, ".memsearch.toml")]) {
+    if (!existsSync(path)) continue;
+    try {
+      if (tomlSetsEmbeddingProvider(readFileSync(path, "utf8"))) return [];
+    } catch {
+      // Unreadable config: let the CLI report it instead of guessing a provider.
+      return [];
+    }
+  }
+  return ["--provider", "onnx"];
 }
 
 export function projectRoot(directory: string): string {
@@ -375,7 +416,7 @@ export class IndexScheduler {
     this.lastStart = Date.now();
     this.running = (async () => {
       try {
-        await run(this.command!, ["index", this.memoryDir, "--collection", this.collection, ...this.embedding], this.cwd, undefined, CLI_TIMEOUT_MS);
+        await run(this.command!, ["index", this.memoryDir, "--collection", this.collection, ...this.embedding], this.cwd, undefined, INDEX_TIMEOUT_MS);
       } catch (error) {
         logPi(`index failed: ${(error as Error).message}`);
       } finally {

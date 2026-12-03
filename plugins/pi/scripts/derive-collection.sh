@@ -16,12 +16,14 @@ PROJECT_DIR="${1:-$(pwd)}"
 if realpath -m "$PROJECT_DIR" &>/dev/null 2>&1; then
   PROJECT_DIR="$(realpath -m "$PROJECT_DIR")"
 elif [ -d "$PROJECT_DIR" ]; then
-  PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
+  # `pwd -P` resolves symlinks and macOS `/tmp` -> `/private/tmp`, so the same
+  # checkout always hashes to one collection no matter how it was invoked.
+  PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd -P)"
 else
   # If directory doesn't exist and no realpath, ensure it starts with /
   case "$PROJECT_DIR" in
     /*) ;; # already absolute
-    *)  PROJECT_DIR="$(pwd)/$PROJECT_DIR" ;;
+    *)  PROJECT_DIR="$(pwd -P)/$PROJECT_DIR" ;;
   esac
 fi
 

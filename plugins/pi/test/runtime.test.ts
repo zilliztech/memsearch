@@ -71,10 +71,12 @@ test("remote Milvus endpoints are detected by scheme", () => {
   }
 });
 
-test("embedding args only pin onnx when no user config exists", t => {
+test("embedding args pin onnx unless a config names an embedding provider", t => {
   const root = mkdtempSync(join(tmpdir(), "memsearch-embed-"));
   const home = mkdtempSync(join(tmpdir(), "memsearch-home-"));
   const original = process.env.HOME;
+  const globalConfig = join(home, ".memsearch", "config.toml");
+  const projectConfig = join(root, ".memsearch.toml");
   t.after(() => {
     process.env.HOME = original;
     rmSync(root, { recursive: true, force: true });
@@ -82,15 +84,27 @@ test("embedding args only pin onnx when no user config exists", t => {
   });
 
   process.env.HOME = home;
-  assert.deepEqual(embeddingArgs(root), ["--provider", "onnx"]);
+  assert.deepEqual(embeddingArgs(root), ["--provider", "onnx"], "no config at all");
 
   mkdirSync(join(home, ".memsearch"), { recursive: true });
-  writeFileSync(join(home, ".memsearch", "config.toml"), "milvus = {\n");
-  assert.deepEqual(embeddingArgs(root), []);
+  writeFileSync(globalConfig, "[plugins.claude-code.memory_to_skill]\npaths = [\".claude/skills\"]\n");
+  assert.deepEqual(embeddingArgs(root), ["--provider", "onnx"], "config without an embedding section");
+
+  writeFileSync(globalConfig, "[milvus]\nuri = \"~/.memsearch/milvus.db\"\n[compact]\nmodel = \"x\"\n");
+  assert.deepEqual(embeddingArgs(root), ["--provider", "onnx"], "unrelated sections only");
+
+  writeFileSync(globalConfig, '[embedding]\nprovider = "openai"\n');
+  assert.deepEqual(embeddingArgs(root), [], "explicit provider section");
+  writeFileSync(globalConfig, 'embedding.provider = "voyage"\n');
+  assert.deepEqual(embeddingArgs(root), [], "dotted key");
+  writeFileSync(globalConfig, 'embedding = { provider = "google", model = "m" }\n');
+  assert.deepEqual(embeddingArgs(root), [], "inline table");
 
   rmSync(join(home, ".memsearch"), { recursive: true, force: true });
-  writeFileSync(join(root, ".memsearch.toml"), "[milvus]\n");
-  assert.deepEqual(embeddingArgs(root), []);
+  writeFileSync(projectConfig, '[embedding]\nmodel = "bge-m3"\n');
+  assert.deepEqual(embeddingArgs(root), ["--provider", "onnx"], "embedding section without a provider key");
+  writeFileSync(projectConfig, '[embedding]\nprovider = "onnx"\nmodel = "bge-m3"\n');
+  assert.deepEqual(embeddingArgs(root), [], "project config pins the provider");
 });
 
 test("error messages do not leak command lines or environment", () => {
@@ -126,7 +140,7 @@ test("transcripts outside the allowed roots are rejected", t => {
   t.after(() => rmSync(outside, { force: true }));
   const result = resolveInScope(scope, outside);
   assert.equal(result.ok, false);
-  assert.equal(result.ok === false ? result.error : "", SCOPE_ERROR);
+  assert.equal(!result.ok ? result.error : "", SCOPE_ERROR);
 });
 
 test("symlinked transcripts that escape the root are rejected", t => {
