@@ -24,6 +24,7 @@ def test_plugin_maintenance_runner_copies_match_shared() -> None:
     root = Path(__file__).resolve().parents[1]
     shared = (root / "plugins" / "_shared" / "scripts" / "maintenance-runner.py").read_text(encoding="utf-8")
     for platform in ["claude-code", "codex", "openclaw", "opencode", "dsh", "antigravity"]:
+        # ``pi`` joins this list once plugins/pi/scripts exists (plugin PR).
         copied = (root / "plugins" / platform / "scripts" / "maintenance-runner.py").read_text(encoding="utf-8")
         assert copied == shared
 
@@ -257,6 +258,91 @@ def test_dsh_native_runner_defaults_to_plain_dsh_command(tmp_path: Path, monkeyp
     assert json.loads(result) == {"action": "none", "reason": "ok"}
     assert captured["cmd"] == ["dsh", "--profile", "headless"]
     assert captured["input"] == "maintenance prompt"
+
+
+def _pi_ctx(tmp_path: Path, model: str = ""):
+    return SimpleNamespace(platform="pi", project_dir=tmp_path, task_config=SimpleNamespace(model=model))
+
+
+def test_pi_native_runner_uses_one_shot_pi_command(tmp_path: Path, monkeypatch) -> None:
+    runner = _load_runner()
+    captured = {}
+
+    def fake_run_command(cmd, *, env, cwd, timeout, input_text=None):
+        captured["cmd"] = cmd
+        captured["env"] = env
+        captured["cwd"] = cwd
+        captured["timeout"] = timeout
+        return 'Here you go:\n{"action":"none","reason":"ok"}'
+
+    monkeypatch.setattr(runner, "run_command", fake_run_command)
+    monkeypatch.delenv("MEMSEARCH_PI_BIN", raising=False)
+
+    result = runner.run_native_provider(_pi_ctx(tmp_path), "maintenance prompt")
+
+    assert json.loads(result) == {"action": "none", "reason": "ok"}  # JSON extracted from noise
+    assert captured["cmd"] == [
+        "pi",
+        "-p",
+        "--no-session",
+        "--no-tools",
+        "--no-skills",
+        "--no-context-files",
+        "--system-prompt",
+        "You are a maintenance task runner. Output only the requested JSON object.",
+        "maintenance prompt",
+    ]
+    assert captured["env"]["MEMSEARCH_DISABLE"] == "1"  # plugin inert inside the child process
+    assert captured["cwd"] == tmp_path
+    assert captured["timeout"] == 120
+
+
+def test_pi_native_runner_honours_invocation_and_model(tmp_path: Path, monkeypatch) -> None:
+    runner = _load_runner()
+    captured = {}
+
+    def fake_run_command(cmd, *, env, cwd, timeout, input_text=None):
+        captured["cmd"] = cmd
+        return '{"action":"none"}'
+
+    monkeypatch.setattr(runner, "run_command", fake_run_command)
+    monkeypatch.setenv("MEMSEARCH_PI_BIN", "node /opt/pi/dist/cli.js --flag")
+
+    runner.run_native_provider(_pi_ctx(tmp_path, model="anthropic/claude-haiku-4-5"), "prompt")
+
+    assert captured["cmd"][:4] == ["node", "/opt/pi/dist/cli.js", "--flag", "-p"]
+    assert "--model" in captured["cmd"]
+    assert captured["cmd"][captured["cmd"].index("--model") + 1] == "anthropic/claude-haiku-4-5"
+    assert captured["cmd"][-1] == "prompt"
+
+
+def test_pi_is_a_native_maintenance_platform(tmp_path: Path) -> None:
+    runner = _load_runner()
+    assert runner.DEFAULT_NATIVE_MODELS["pi"] == ""
+
+    from memsearch.config import MemSearchConfig
+
+    cfg = MemSearchConfig()
+    seen = {}
+
+    def fake_native(ctx, prompt):
+        seen["platform"] = ctx.platform
+        return '{"action":"none"}'
+
+    results, skill_result = runner.run_maintenance(
+        "pi",
+        tmp_path,
+        tmp_path / ".memsearch",
+        cfg,
+        native_runner=fake_native,
+        force=True,
+    )
+    # Tasks are disabled by default, so nothing runs; the platform must still be
+    # accepted (previously an unknown platform raised KeyError before this point).
+    assert {r.task for r in results} == {"project_review", "user_profile"}
+    assert all(r.action == "disabled" for r in results)
+    assert skill_result.action == "disabled"
+    assert seen == {}
 
 
 def test_run_command_raises_with_exit_details(tmp_path: Path, monkeypatch) -> None:
