@@ -23,14 +23,15 @@ Docs: https://zilliztech.github.io/memsearch/platforms/pi/installation/
 
 Pi sessions are JSONL trees under `~/.pi/agent/sessions/--<path>--/`. MemSearch
 captures the `<!-- session:<id> turn:<entry id> ... -->` anchor, and
-`memsearch transcript <session.jsonl> --turn <id>` reads it directly: format
-detection runs on the Pi session header first, and the current branch is rebuilt
-from `parentId`, so rewind/fork branches that share the file are excluded.
-`turn:` anchors use the first 8 characters of the Pi entry id, so prefix
-matching works.
+`memsearch transcript <session.jsonl> --turn <id>` reads it directly. Pi logs
+share the OpenClaw message shape, so the same reader handles both — including
+Pi's `arguments` field on tool calls and its separate `toolResult` messages. The
+file is read in order, so an anchor written before a rewind still resolves to
+its own turn rather than to the live branch. `turn:` anchors use the first 8
+characters of the Pi entry id, so prefix matching works.
 
 If L3 fails, check that the session file still exists under the Pi session
-directory and that the anchor's `turn:` id is on the current branch. Do not edit
+directory and that the anchor's `turn:` id appears in it. Do not edit
 Pi session JSONL or rewrite anchors as a fallback; report L3 as unavailable and
 keep search/expand.
 

@@ -11,8 +11,8 @@ on-demand, and the background distillation tool calls it too — so the
 format-specific parsing lives in one place instead of being re-derived by each
 agent from raw JSONL.
 
-Auto-detected formats: Claude Code, Codex rollout, OpenClaw, WorkBuddy,
-Antigravity, and Pi (``pi-coding-agent``) JSONL.
+Auto-detected formats: Claude Code, Codex rollout, OpenClaw (also the shape of
+Pi ``pi-coding-agent`` logs), WorkBuddy, and Antigravity JSONL.
 Unknown formats raise :class:`UnknownTranscriptFormat` so the caller can fall
 back to reading the file directly.
 """
@@ -69,22 +69,7 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
     return out
 
 
-def _looks_like_pi(entries: list[dict[str, Any]]) -> bool:
-    """True for a Pi session file: a ``type: session`` header line first.
-
-    The check has to run before the per-entry rules because a Pi ``message``
-    entry is shaped exactly like an OpenClaw one (``type == "message"`` with a
-    ``message`` dict carrying ``role``), so OpenClaw would claim the file.
-    """
-    if not entries:
-        return False
-    header = entries[0]
-    return header.get("type") == "session" and header.get("version") in (1, 2, 3) and isinstance(header.get("id"), str)
-
-
 def detect_format(entries: list[dict[str, Any]]) -> str:
-    if _looks_like_pi(entries):
-        return "pi"
     for obj in entries[:80]:
         t = obj.get("type")
         if t in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC") and "step_index" in obj:
@@ -220,26 +205,58 @@ def _parse_codex(entries: list[dict[str, Any]]) -> list[Turn]:
 
 
 def _parse_openclaw(entries: list[dict[str, Any]]) -> list[Turn]:
+    """Parse OpenClaw session logs, whose shape Pi (``pi-coding-agent``) shares.
+
+    Both agents write ``{"type": "message", "id": …, "message": {"role": …}}``
+    entries and put assistant content in blocks. They differ only in how a tool
+    call carries its arguments and where the output lands:
+
+    * OpenClaw keeps the arguments in ``input`` (or ``parameters``) and puts an
+      inline ``toolResult`` block right after the call.
+    * Pi keeps them in ``arguments`` and delivers the output in a separate
+      ``role: "toolResult"`` message keyed by ``toolCallId``.
+
+    A Pi file starts with a ``type: "session"`` header, but OpenClaw logs can
+    carry the same header, so the header is not used to tell them apart — the
+    reader accepts both variants. Entry ids are kept verbatim, since they are
+    what a markdown anchor stores as ``turn:<id>``.
+    """
     turns: list[Turn] = []
+    pending: dict[str, ToolCall] = {}
     for obj in entries:
         if obj.get("type") != "message":
             continue
         msg = obj.get("message", {})
+        if not isinstance(msg, dict):
+            continue
         role = msg.get("role", "")
+        content = msg.get("content", "")
+        if role == "toolResult":
+            call_id = msg.get("toolCallId")
+            tool = pending.pop(call_id, None) if isinstance(call_id, str) else None
+            if tool is not None:
+                tool.output = _clip(_as_text(content))
+            continue
         if role not in ("user", "assistant"):
             continue
-        content = msg.get("content", "")
+        if role == "user":
+            # A Pi turn cannot carry over a pending call past the next user
+            # message; dropping it keeps the map bounded on abandoned calls.
+            pending.clear()
         turn = Turn(role=role, uuid=obj.get("id", ""), text=_as_text(content).strip())
         if isinstance(content, list):
             for b in content:
                 if not isinstance(b, dict):
                     continue
-                if b.get("type") == "toolCall":
+                btype = b.get("type")
+                if btype == "toolCall":
                     name = b.get("name", b.get("toolName", "tool"))
-                    turn.tools.append(
-                        ToolCall(name=name, command=_render_tool_input(b.get("input", b.get("parameters", {}))))
-                    )
-                elif b.get("type") == "toolResult" and turn.tools:
+                    args = b.get("arguments", b.get("input", b.get("parameters", {})))
+                    tool = ToolCall(name=name, command=_render_tool_input(args))
+                    turn.tools.append(tool)
+                    if isinstance(b.get("id"), str):
+                        pending[b["id"]] = tool
+                elif btype == "toolResult" and turn.tools:
                     res = b.get("text", b.get("content", ""))
                     turn.tools[-1].output = _clip(_as_text(res) if not isinstance(res, str) else res)
         if turn.text or turn.tools:
@@ -351,99 +368,12 @@ def _parse_antigravity(entries: list[dict[str, Any]]) -> list[Turn]:
     return turns
 
 
-def _pi_turn_id(entry: dict[str, Any]) -> str:
-    """8-char entry id — the same value a markdown anchor stores as ``turn:<id>``."""
-    return str(entry.get("id", ""))[:8]
-
-
-def _resolve_pi_branch(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only the entries on the current branch, in document order.
-
-    Pi sessions are trees: ``rewind``/``fork`` leave the abandoned entries in
-    the same JSONL file, so reading the file linearly would mix them into the
-    drill-down. The last entry in the file is the leaf; walking ``parentId``
-    back to the root yields exactly the active branch (non-message entries on
-    the chain — ``label``, ``custom``, … — are skipped later by ``_parse_pi``,
-    not here). v1 sessions have no ``parentId`` and degrade to file order.
-    """
-    nodes = {e["id"]: e for e in entries if isinstance(e.get("id"), str) and e.get("type") != "session"}
-    if not nodes or not any("parentId" in e for e in nodes.values()):
-        return entries
-    leaf_id = next(
-        (e["id"] for e in reversed(entries) if isinstance(e.get("id"), str) and e.get("type") != "session"), None
-    )
-    if leaf_id is None:
-        return entries
-    branch: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    current: str | None = leaf_id
-    while current and current in nodes and current not in seen:
-        seen.add(current)
-        branch.append(nodes[current])
-        parent = nodes[current].get("parentId")
-        current = parent if isinstance(parent, str) else None
-    branch.reverse()
-    return branch
-
-
-def _parse_pi(entries: list[dict[str, Any]]) -> list[Turn]:
-    """Parse a Pi (``pi-coding-agent``) session JSONL into turns.
-
-    Pi nests the actual message under ``message``; assistant ``content`` blocks
-    are ``text`` / ``thinking`` / ``toolCall`` (arguments live in
-    ``arguments``), and tool output arrives in a later ``toolResult`` message
-    keyed by ``toolCallId``.
-    """
-    turns: list[Turn] = []
-    pending: dict[str, ToolCall] = {}
-    for entry in _resolve_pi_branch(entries):
-        # Only ``message`` entries carry conversation. Everything else (system
-        # section patches, custom/custom_message, label, model_change, usage,
-        # compaction, branch_summary, context_edit) is host bookkeeping.
-        if entry.get("type") != "message":
-            continue
-        msg = entry.get("message")
-        if not isinstance(msg, dict):
-            continue
-        role = msg.get("role")
-        content = msg.get("content", "")
-        if role == "user":
-            pending.clear()
-            text = _as_text(content).strip()
-            if text:
-                turns.append(Turn("user", _pi_turn_id(entry), text))
-        elif role == "assistant":
-            turn = Turn("assistant", _pi_turn_id(entry))
-            for block in content if isinstance(content, list) else []:
-                if not isinstance(block, dict):
-                    continue
-                btype = block.get("type")
-                if btype == "text":
-                    chunk = str(block.get("text", ""))
-                    turn.text += (("\n" if turn.text else "") + chunk).rstrip()
-                elif btype == "toolCall":
-                    tool = ToolCall(str(block.get("name") or "tool"), _render_tool_input(block.get("arguments", {})))
-                    turn.tools.append(tool)
-                    if isinstance(block.get("id"), str):
-                        pending[block["id"]] = tool
-                # thinking / image blocks are never spoken content
-            if turn.text or turn.tools:
-                turns.append(turn)
-        elif role == "toolResult":
-            call_id = msg.get("toolCallId")
-            tool = pending.pop(call_id, None) if isinstance(call_id, str) else None
-            if tool is not None:
-                tool.output = _clip(_as_text(content))
-    return turns
-
-
 _PARSERS = {
     "claude": _parse_claude,
     "codex": _parse_codex,
     "openclaw": _parse_openclaw,
     "workbuddy": _parse_workbuddy,
     "antigravity": _parse_antigravity,
-    "pi": _parse_pi,
 }
 
 

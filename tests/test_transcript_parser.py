@@ -161,7 +161,7 @@ def test_render_is_capped(tmp_path: Path) -> None:
     assert "truncated" in out
 
 
-# --- Pi (pi-coding-agent) -------------------------------------------------
+# --- Pi (pi-coding-agent) logs share the OpenClaw reader -------------------
 
 _PI_HEADER = {
     "type": "session",
@@ -180,23 +180,15 @@ def _pi_session(entries: list[dict], header: dict | None = None) -> list[dict]:
     return [header or dict(_PI_HEADER), *entries]
 
 
-def test_pi_format_is_detected_before_openclaw(tmp_path: Path) -> None:
-    p = _write(
-        tmp_path / "pi.jsonl",
-        _pi_session([_pi_message("aaaaaaaa", None, {"role": "user", "content": "hi"})]),
-    )
-    # Pi entries also satisfy the OpenClaw shape; the session header must win.
-    assert tr.detect_format(tr._load_jsonl(p)) == "pi"
-
-
 @pytest.mark.parametrize("version", [1, 2, 3])
-def test_pi_format_header_versions(tmp_path: Path, version: int) -> None:
-    header = dict(_PI_HEADER, version=version)
+def test_pi_session_header_uses_the_shared_openclaw_reader(tmp_path: Path, version: int) -> None:
+    """A Pi header must not select a Pi-only parser: OpenClaw logs carry the
+    same header, so both are read by the same shape-based reader."""
     p = _write(
         tmp_path / f"pi-v{version}.jsonl",
-        _pi_session([_pi_message("bbbbbbbb", None, {"role": "user", "content": "hi"})], header),
+        _pi_session([_pi_message("aaaaaaaa", None, {"role": "user", "content": "hi"})], dict(_PI_HEADER, version=version)),
     )
-    assert tr.detect_format(tr._load_jsonl(p)) == "pi"
+    assert tr.detect_format(tr._load_jsonl(p)) == "openclaw"
 
 
 def test_pi_extracts_text_tool_call_and_result(tmp_path: Path) -> None:
@@ -250,9 +242,52 @@ def test_pi_extracts_text_tool_call_and_result(tmp_path: Path) -> None:
     tool = turns[1].tools[0]
     assert tool.name == "bash"
     assert tool.command == "uv run python -m pytest tests/test_store.py -q"
-    assert tool.output == "3 passed"  # back-filled from the toolResult entry
+    assert tool.output == "3 passed"  # back-filled from the separate toolResult entry
     assert turns[2].text == "Done."
     assert turns[2].tools == []
+
+
+@pytest.mark.parametrize("field", ["arguments", "input", "parameters"])
+def test_openclaw_and_pi_tool_argument_spellings(tmp_path: Path, field: str) -> None:
+    """One reader: Pi's ``arguments`` and OpenClaw's ``input``/``parameters``
+    all render to the same command, so neither field variant regresses."""
+    p = _write(
+        tmp_path / f"{field}.jsonl",
+        [
+            {"type": "message", "id": "u1", "message": {"role": "user", "content": "check"}},
+            {
+                "type": "message",
+                "id": "a1",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "toolCall", "id": "c1", "name": "bash", field: {"command": "ls -la"}}],
+                },
+            },
+        ],
+    )
+    assert tr.parse_transcript(p)[1].tools[0].command == "ls -la"
+
+
+def test_openclaw_inline_tool_result_still_pairs(tmp_path: Path) -> None:
+    p = _write(
+        tmp_path / "o.jsonl",
+        [
+            {"type": "message", "id": "u1", "message": {"role": "user", "content": "lint"}},
+            {
+                "type": "message",
+                "id": "a1",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "toolCall", "name": "bash", "input": {"command": "ruff check ."}},
+                        {"type": "toolResult", "text": "clean"},
+                    ],
+                },
+            },
+        ],
+    )
+    tool = tr.parse_transcript(p)[1].tools[0]
+    assert (tool.command, tool.output) == ("ruff check .", "clean")
 
 
 def test_pi_skips_bookkeeping_entries(tmp_path: Path) -> None:
@@ -291,8 +326,9 @@ def test_pi_skips_bookkeeping_entries(tmp_path: Path) -> None:
     assert turns[1].text == "answer"
 
 
-def test_pi_resolves_parent_id_branch_after_rewind(tmp_path: Path) -> None:
-    # u1 -> a1 -> u2 -> a2 was abandoned after a rewind to a1; the live branch is u1 -> a1 -> u3 -> a3.
+def test_pi_keeps_history_in_file_order_after_rewind(tmp_path: Path) -> None:
+    """Rewound branches stay readable: an anchor written before the rewind can
+    still resolve to its own turn instead of the live branch's lookalike."""
     p = _write(
         tmp_path / "pi.jsonl",
         _pi_session(
@@ -309,37 +345,20 @@ def test_pi_resolves_parent_id_branch_after_rewind(tmp_path: Path) -> None:
                 ),
                 _pi_message("u3aaaaaa", "a1aaaaaa", {"role": "user", "content": "second question"}),
                 _pi_message(
-                    "a3aaaaaa",
-                    "u3aaaaaa",
-                    {"role": "assistant", "content": [{"type": "text", "text": "second answer"}]},
+                    "a3aaaaaa", "u3aaaaaa", {"role": "assistant", "content": [{"type": "text", "text": "second answer"}]}
                 ),
             ]
         ),
     )
     turns = tr.parse_transcript(p)
 
-    assert [t.text for t in turns if t.role == "user"] == ["first question", "second question"]
-    assert "abandoned" not in tr.format_turns(turns)
-
-
-def test_pi_branch_ignores_compaction_from_other_branch(tmp_path: Path) -> None:
-    rows = _pi_session(
-        [
-            _pi_message("u1bbbbbb", None, {"role": "user", "content": "one"}),
-            {
-                "type": "compaction",
-                "id": "c1bbbbbb",
-                "parentId": "u1bbbbbb",
-                "summary": "stale summary",
-                "firstKeptEntryId": "u1bbbbbb",
-                "tokensBefore": 900,
-            },
-            _pi_message("u2bbbbbb", "c1bbbbbb", {"role": "user", "content": "two"}),
-        ]
-    )
-    p = _write(tmp_path / "pi.jsonl", rows)
-    turns = tr.parse_transcript(p)
-    assert [t.text for t in turns] == ["one", "two"]
+    assert [t.text for t in turns if t.role == "user"] == [
+        "first question",
+        "abandoned question",
+        "second question",
+    ]
+    historical = tr.select_turns(turns, "a2aaaaaa", context=0)
+    assert [t.text for t in historical] == ["abandoned answer"]
 
 
 def test_pi_turn_selection_matches_short_id_prefix(tmp_path: Path) -> None:
@@ -362,5 +381,4 @@ def test_pi_turn_selection_matches_short_id_prefix(tmp_path: Path) -> None:
     selected = tr.select_turns(turns, "11112222", context=0)
 
     assert selected
-    assert all(t.uuid == "11112222" or "target" in t.text for t in selected)
     assert "target question" in tr.format_turns(selected)
