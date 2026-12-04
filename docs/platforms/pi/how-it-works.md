@@ -6,7 +6,7 @@ The extension is a small set of event handlers around Pi's session lifecycle. Ev
 
 | Event | What the plugin does |
 |---|---|
-| `session_start` | Resolves the project root and collection, loads `plugins.pi` settings, starts the index scheduler, resumes capture and indexing after a crash, and checks whether a background maintenance pass is due |
+| `session_start` | Resolves the project root and collection, loads `plugins.pi` settings, starts the index scheduler, queues any turns that have no note yet (without blocking the session), and checks whether a background maintenance pass is due |
 | `before_agent_start` | Adds one `memsearch` section to the system prompt when the session has a reusable memory hint (once per session, and only for user turns) |
 | `agent_settled` | Captures the turn that just finished, unless the run was aborted |
 | `session_before_switch` / `session_before_fork` | Flushes queued captures so a fork starts from a complete journal |
@@ -24,6 +24,10 @@ A turn is captured only when it ended in a normal stop:
 - a compact log of the tool calls it made (`- $ [bash] {"command": "…"}` plus a truncated output line).
 
 Aborted or errored turns are skipped, because their content is usually half-finished. A cursor stored as a custom `memsearch.capture` entry makes repeat captures cheap: the plugin jumps straight to the last captured entry instead of rescanning the branch.
+
+The turn is snapshotted when it settles, not when its summary is written. Summarizing runs in the background, so a second turn can settle while the first is still summarizing; freezing the turn at settle time is what keeps that second turn from overwriting the first. At `session_start`, the plugin walks the branch and queues every completed turn that has no anchor in the journal yet, newest `plugins.pi.capture.recover_turns` last — one note per turn, never a duplicate, and never a wait for the summarizer.
+
+`plugins.pi.summarize.enabled = false` turns both paths off: no model call is made and no note is written, so the journal only ever contains real summaries.
 
 ## Journal format
 
@@ -54,7 +58,7 @@ The order is deliberate, cheapest and most native first:
 3. A plain `pi -p` subprocess, which works when the extension API cannot reach a model.
 4. A deterministic excerpt (`- User asked: …` / `- Pi: …`) so the journal is never empty.
 
-The prompt template ships in `prompts/summarize.txt` and is read at runtime; a built-in fallback keeps capture working if the file is missing.
+The prompt template ships in `prompts/summarize.txt` and is read at runtime; a built-in fallback keeps capture working if the file is missing. Point `[prompts] summarize` at your own template file and every level above uses it: the managed path reads it through the CLI, and the in-process and subprocess paths render the same file with `{{AGENT_NAME}}` replaced by `Pi`.
 
 ## Indexing
 
@@ -85,10 +89,14 @@ Three rules keep it cheap:
 - The block is hashed; an identical hash skips the write, so the prompt prefix stays cache-friendly.
 - If the CLI is missing, the marker becomes `[memsearch] Memory unavailable: the memsearch CLI was not found.` and the recall instructions are dropped rather than advertising dead tools.
 
+## Collections
+
+Each project gets its own collection derived from its git root (`ms_<slug>_<hash>`). Every CLI call the plugin makes — index, watch, search, expand, config — passes that name as `--default-collection`, not as `--collection`. This keeps writes and reads on the same collection: an explicit `[milvus] collection` in a config file still wins, while the derived name stays the fallback when nothing is configured. Because the derived name is only a default, `/memsearch:status` prints the collection actually in use and mentions the derived name when your config overrides it.
+
 ## Scope isolation
 
 Recall must never read arbitrary files. The extension resolves the project root with `git rev-parse --show-toplevel`, derives a per-project collection name from it, and accepts transcript paths only inside that root or inside Pi's own session store. Symlinks are resolved before the check, so an anchor cannot point outside. Requests elsewhere fail with a single explicit error instead of silently reading a sibling checkout.
 
 ## Background maintenance
 
-`maintenance-runner.py` is materialized into the plugin by `scripts/sync-scripts.sh`. The extension spawns it detached (so a long pass outlives the session), gated by `plugins.pi.index.min_interval_ms` when set. It handles `user_profile`, `project_review`, and skill mining; skill candidates stay inert until you install one.
+`maintenance-runner.py` is materialized into the plugin by `scripts/sync-scripts.sh`. The extension spawns it detached (so a long pass outlives the session) whenever a note is written or a session starts; the runner itself decides whether a pass is due, using the configured profile digest and `min_interval_hours`. `plugins.pi.index.min_interval_ms` only throttles how often the plugin may spawn it. It handles `user_profile`, `project_review`, and skill mining; skill candidates stay inert until you install one.

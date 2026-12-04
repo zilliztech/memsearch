@@ -21,7 +21,7 @@ The injected block says `[memsearch] Memory unavailable: the memsearch CLI was n
 
 ```bash
 uv tool install "memsearch[onnx]"
-memsearch config list --default-collection
+memsearch config list --default-collection "$(bash plugins/pi/scripts/derive-collection.sh "$PWD")"
 ```
 
 The extension also tries `uvx --from "memsearch[onnx]" memsearch` when `uvx` is on `PATH`. If your CLI lives in a version-manager shim that Pi cannot see, add its directory to `PATH` before launching Pi. For the background maintenance pass only, `MEMSEARCH_PI_BIN` pins an absolute invocation.
@@ -32,10 +32,13 @@ Capture requires a finished turn: the assistant's last message must end with a n
 
 Check in order:
 
-1. `/memsearch:status` — collection, memory directory, and the last capture time.
+1. `/memsearch:status` — the collection in use, the memory directory, and the last capture time.
 2. The journal file `.memsearch/memory/YYYY-MM-DD.md` — a new `### HH:MM` block appears after each captured turn.
 3. `plugins.pi.capture.enabled` — set it to `false` only when you want capture off.
-4. Write permissions on `.memsearch/memory/`. The append takes a lock in `.memsearch/.pi-capture.lock`; a stale lock is broken automatically after 30 seconds.
+4. `plugins.pi.summarize.enabled` — `false` means no model call and no note; turn it back on to write summaries again.
+5. Write permissions on `.memsearch/memory/`. The append takes a lock in `.memsearch/.pi-capture.lock`; a stale lock is broken automatically after 30 seconds.
+
+Turns missed while Pi was killed are picked up on the next `session_start`: the plugin queues the newest `plugins.pi.capture.recover_turns` completed turns that have no note yet, without blocking the session. It writes one note per turn and skips anything whose anchor already exists.
 
 ## Summaries look like `- User asked: …`
 
@@ -47,7 +50,7 @@ Pin a working model to fix it:
 memsearch config set plugins.pi.summarize.model anthropic/claude-haiku
 ```
 
-The plugin logs capture problems to `~/.memsearch/logs/pi-YYYY-MM-DD.log`.
+The plugin logs capture problems to `~/.memsearch/logs/pi-YYYY-MM-DD.log` — including a `[prompts] summarize` template that is empty or unreadable, which is replaced by the bundled template rather than failing the capture.
 
 ## Search returns nothing right after a turn
 
@@ -66,6 +69,8 @@ Move the session file into the project, or re-run the search from the checkout i
 ## Two projects seem to share memories
 
 Each project gets its own collection derived from the git root (`ms_<name>_<hash>`), so a shared collection means the two directories resolve to the same root. Confirm with `/memsearch:status` in both projects; if the collection names match, `git rev-parse --show-toplevel` matched too — usually because one checkout sits inside the other.
+
+An explicit `[milvus] collection` in a config file also applies to every project it can see, because the plugin passes the derived name as `--default-collection` rather than forcing it. That is intentional: a deliberate collection wins, while `/memsearch:status` still prints the derived name so the override is visible. Remove the key to go back to per-project collections.
 
 ## Pi version incompatibility
 

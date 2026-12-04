@@ -1,6 +1,6 @@
 # Memory Tools in Pi
 
-Three native tools are registered at load time. All of them shell out to the memsearch CLI, run with the project's collection, and return JSON in `details` so a programmatic caller does not have to parse prose.
+Three native tools are registered at load time. All of them shell out to the memsearch CLI, run against the project's collection (the derived `ms_<slug>_<hash>` name, unless `[milvus] collection` overrides it), and return JSON in `details` so a programmatic caller does not have to parse prose.
 
 ## `memory_search`
 
