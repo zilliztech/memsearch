@@ -225,7 +225,13 @@ def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
         with contextlib.suppress(OSError, UnicodeDecodeError):
             first_line = Path(memsearch_bin).read_text(encoding="utf-8", errors="ignore").splitlines()[0]
             if first_line.startswith("#!"):
-                python_bin = first_line[2:].strip().split()[0]
+                words = first_line[2:].split()
+                if words and Path(words[0]).name == "env":
+                    words = [word for word in words[1:] if word != "-S"]
+                python_bin = words[0] if words else ""
+                if not Path(python_bin).name.startswith(("python", "pypy")):
+                    # A shell wrapper: its interpreter cannot import memsearch.
+                    python_bin = os.environ.get("MEMSEARCH_PYTHON", "")
                 if python_bin:
                     _reexec(
                         [python_bin, str(entrypoint), *sys.argv[1:]],
