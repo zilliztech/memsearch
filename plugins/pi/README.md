@@ -8,8 +8,8 @@ pi install npm:@zilliz/memsearch-pi
 
 ## What it does
 
-- **Captures** the last finished turn per session — user question, assistant answer, and a compact tool log — into `.memsearch/memory/YYYY-MM-DD.md`.
-- **Indexes** those notes into Milvus (embedded Lite by default, remote Milvus supported) with embedding defaults inherited from the memsearch CLI.
+- **Captures** the last finished turn per session — user question, assistant answer, and a compact tool log — into `.memsearch/memory/YYYY-MM-DD.md`. If a turn is missed (crash, abrupt exit), the next `session_start` recovers the newest `recover_turns` turns that have no note yet.
+- **Indexes** those notes into Milvus (embedded Lite by default, remote Milvus supported) with embedding defaults inherited from the memsearch CLI. Index and search pass `--default-collection`, so an explicit `[milvus] collection` in your config wins over the per-project derived name.
 - **Recalls** through three native tools plus the `memory-recall` skill:
 
 | Tool | Input | Returns |
@@ -28,7 +28,7 @@ Pi 1.7+, Node.js 22.18+, and `memsearch >= 0.5.0` (the release that teaches `mem
 
 ## Configuration
 
-Settings live under `[plugins.pi]` and are read once per session:
+Settings live under `[plugins.pi]` and are read once per session (restart Pi, or `/reload` the extension, after editing the file). Summarization also honours the shared `[prompts] summarize` template:
 
 ```toml
 [plugins.pi]
@@ -44,9 +44,13 @@ debounce_ms = 500
 min_interval_ms = 0
 
 [plugins.pi.summarize]
+enabled = true                     # false = write no note and spend no model call
 provider = "native"                # or a name from [llm.providers.*]
 model = ""                         # e.g. "anthropic/claude-haiku"
 max_input_chars = 8000
+
+[prompts]
+summarize = "~/.memsearch/summarize.txt"   # template file; empty = bundled default
 ```
 
 `native` means "use Pi's active model" and needs no API key. Any summarize failure degrades to a deterministic excerpt, so a turn is never lost.
@@ -70,7 +74,7 @@ Skills and prompt templates are synced from `plugins/_shared/` with `bash script
 
 ## Known limitation
 
-The runtime knobs above (`memory_dir`, `context_injection`, `capture.*`, `index.*`) are documented for every platform but are not yet serialized by `memsearch config list` for `plugins.*`; until they are, the extension runs on the defaults shown and honours `MEMSEARCH_PI_MEMORY_DIR`.
+The runtime knobs above (`memory_dir`, `context_injection`, `capture.*`, `index.*`, `summarize.*`) are serialized by `memsearch config list` only on releases that ship the `[plugins.pi]` schema; older CLIs run the defaults shown and still honour `MEMSEARCH_PI_MEMORY_DIR`. `memsearch config get milvus.collection --default-collection <derived>` prints the collection actually in use.
 
 ## License
 

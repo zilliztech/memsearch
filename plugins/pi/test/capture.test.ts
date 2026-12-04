@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CAPTURE_CURSOR_TYPE,
+  CaptureCoordinator,
   UNAVAILABLE_SUMMARY,
   anchorTurnId,
   appendTurn,
@@ -11,6 +13,7 @@ import {
   dateKey,
   deterministicSummary,
   extractTurn,
+  extractTurns,
   formatJournalBlock,
   isInjectedUserText,
   journalPath,
@@ -20,6 +23,7 @@ import {
   turnAnchor,
   type Turn,
 } from "../capture.ts";
+import { DEFAULT_PI_CONFIG } from "../runtime.ts";
 
 const SESSION = "session-9f1c";
 const FILE = "/Users/x/.pi/agent/sessions/--repo--/2026-12-03T06-20-00_9f1c.jsonl";
@@ -215,4 +219,252 @@ test("date helpers are zero-padded and local", () => {
   const at = new Date(2026, 0, 5, 7, 8);
   assert.equal(dateKey(at), "2026-01-05");
   assert.equal(clockTime(at), "07:08");
+});
+
+// --- capture queue -----------------------------------------------------------
+
+test("extractTurns enumerates every completed turn and skips a partial tail", () => {
+  const entries = [
+    userEntry("a0000000-0000-4000-8000-000000000001", "first question"),
+    assistantEntry("a0000000-0000-4000-8000-000000000002", "first answer"),
+    userEntry("b0000000-0000-4000-8000-000000000003", "second question"),
+    assistantEntry("b0000000-0000-4000-8000-000000000004", "second answer"),
+    userEntry("c0000000-0000-4000-8000-000000000005", "third question"),
+  ];
+  const turns = extractTurns(entry(entries), SESSION, FILE);
+  assert.deepEqual(turns.map((turn) => turn.userText), ["first question", "second question"]);
+});
+
+test("extractTurns keeps tool activity inside its own turn", () => {
+  const entries = [
+    userEntry("a0000000-0000-4000-8000-000000000001", "run the tests"),
+    assistantEntry("a0000000-0000-4000-8000-000000000002", "partial", "toolUse"),
+    toolCallEntry("a0000000-0000-4000-8000-000000000003", "call-1", "bash", { command: "npm test" }),
+    toolResultEntry("a0000000-0000-4000-8000-000000000004", "call-1", "bash", "ok"),
+    assistantEntry("a0000000-0000-4000-8000-000000000005", "done"),
+    userEntry("b0000000-0000-4000-8000-000000000006", "next question"),
+    assistantEntry("b0000000-0000-4000-8000-000000000007", "next answer"),
+  ];
+  const turns = extractTurns(entry(entries), SESSION, FILE);
+  assert.equal(turns.length, 2);
+  assert.match(turns[0].conversation, /\[bash\]/);
+  assert.equal(turns[1].userText, "next question");
+});
+
+interface Harness {
+  memoryDir: string;
+  /** Summarizer system prompts, in call order. */
+  prompts: string[];
+  indexRequests(): number;
+  maintenanceWakes(): number;
+  setBranch(entries: unknown[]): void;
+  /** Settle one request per completed turn currently on the branch. */
+  request(): void;
+  recover(): Promise<void>;
+  flush(): Promise<void>;
+  cleanup(): void;
+}
+
+function harness(options: { summarizeEnabled?: boolean; promptFile?: string; summary?: string } = {}): Harness {
+  const memoryDir = mkdtempSync(join(tmpdir(), "memsearch-queue-"));
+  const prompts: string[] = [];
+  let releaseGate: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+  let branch: unknown[] = [];
+  let indexRequests = 0;
+  let maintenanceWakes = 0;
+
+  const coordinator = new CaptureCoordinator(
+    { root: memoryDir, collection: "ms_test", memoryDir } as never,
+    {
+      pi: { appendEntry: () => {} } as never,
+      readCommand: () => undefined,
+      config: async () => ({
+        ...DEFAULT_PI_CONFIG,
+        summarizeProvider: "",
+        summarizeEnabled: options.summarizeEnabled ?? true,
+        summarizePrompt: options.promptFile ?? "",
+      }),
+      indexer: {
+        request: () => { indexRequests += 1; },
+        flush: async () => {},
+      } as never,
+      watcher: {} as never,
+      maintenance: { wake: () => { maintenanceWakes += 1; } },
+    },
+  );
+
+  const ctx = {
+    sessionManager: {
+      getBranch: () => branch,
+      getSessionId: () => SESSION,
+      getSessionFile: () => FILE,
+    },
+    model: { provider: "test", id: "model" },
+    modelRegistry: {
+      complete: async (_model: unknown, payload: { systemPrompt: string }) => {
+        prompts.push(payload.systemPrompt);
+        // Holding the native completion open is what used to drop a turn.
+        await gate;
+        return { content: [{ type: "text", text: options.summary ?? "- captured note" }] };
+      },
+      find: () => undefined,
+      getAll: () => [],
+    },
+  } as never;
+
+  return {
+    memoryDir,
+    prompts,
+    indexRequests: () => indexRequests,
+    maintenanceWakes: () => maintenanceWakes,
+    setBranch(entries) { branch = entries; },
+    request() {
+      const turn = extractTurns(branch as never, SESSION, FILE).at(-1);
+      assert.ok(turn, "request needs a completed turn on the branch");
+      coordinator.request(ctx);
+      // Mirror the host: the cursor entry lands right after the turn settles.
+      branch = [...branch, {
+        type: "custom",
+        id: `cursor-${turn.turnId}`,
+        parentId: null,
+        timestamp: "",
+        customType: CAPTURE_CURSOR_TYPE,
+        data: { turnId: turn.turnId },
+      }];
+    },
+    async recover() { await coordinator.recover(ctx); },
+    async flush() {
+      // Nothing settles until the caller is ready to drain the queue.
+      releaseGate();
+      await coordinator.flush(ctx, 2000);
+    },
+    cleanup() { releaseGate(); rmSync(memoryDir, { recursive: true, force: true }); },
+  };
+}
+
+function count(haystack: string, needle: string): number {
+  return haystack.split(needle).length - 1;
+}
+
+function journalText(memoryDir: string): string {
+  const file = readdirSync(memoryDir).find((name) => name.endsWith(".md"));
+  return file ? readFileSync(join(memoryDir, file), "utf-8") : "";
+}
+
+test("request freezes the turn so a slow summarizer cannot drop the next one", async () => {
+  const h = harness();
+  try {
+    h.setBranch([
+      userEntry("a0000000-0000-4000-8000-000000000001", "first question"),
+      assistantEntry("a0000000-0000-4000-8000-000000000002", "first answer"),
+    ]);
+    h.request();
+    // Turn 1 is still summarizing when turn 2 settles.
+    h.setBranch([
+      userEntry("a0000000-0000-4000-8000-000000000001", "first question"),
+      assistantEntry("a0000000-0000-4000-8000-000000000002", "first answer"),
+      userEntry("b0000000-0000-4000-8000-000000000003", "second question"),
+      assistantEntry("b0000000-0000-4000-8000-000000000004", "second answer"),
+    ]);
+    h.request();
+    await h.flush();
+    const text = journalText(h.memoryDir);
+    // Both anchors, oldest first: the second request must not overwrite the first.
+    assert.equal(count(text, "turn:a0000000"), 1);
+    assert.equal(count(text, "turn:b0000000"), 1);
+    assert.ok(text.indexOf("turn:a0000000") < text.indexOf("turn:b0000000"));
+    assert.equal(h.indexRequests(), 2);
+    assert.equal(h.maintenanceWakes(), 2);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("recover queues each missing turn exactly once", async () => {
+  const h = harness();
+  try {
+    h.setBranch([
+      userEntry("a0000000-0000-4000-8000-000000000001", "first question"),
+      assistantEntry("a0000000-0000-4000-8000-000000000002", "first answer"),
+      userEntry("b0000000-0000-4000-8000-000000000003", "second question"),
+      assistantEntry("b0000000-0000-4000-8000-000000000004", "second answer"),
+      userEntry("c0000000-0000-4000-8000-000000000005", "third question"),
+      assistantEntry("c0000000-0000-4000-8000-000000000006", "third answer"),
+    ]);
+    await h.recover();
+    await h.flush();
+    let text = journalText(h.memoryDir);
+    for (const turn of ["turn:a0000000", "turn:b0000000", "turn:c0000000"]) {
+      assert.equal(count(text, turn), 1, `${turn} should appear once`);
+    }
+    assert.ok(text.indexOf("turn:a0000000") < text.indexOf("turn:b0000000"));
+
+    // A second recovery finds every anchor and queues nothing.
+    await h.recover();
+    await h.flush();
+    text = journalText(h.memoryDir);
+    assert.equal(count(text, "turn:a0000000"), 1);
+    assert.equal(h.indexRequests(), 3);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("recover only revisits the newest recover_turns", async () => {
+  const h = harness();
+  try {
+    const branch: unknown[] = [];
+    for (let index = 0; index < 5; index++) {
+      branch.push(userEntry(`a000000${index}-0000-4000-8000-00000000000${index}`, `question ${index}`));
+      branch.push(assistantEntry(`b000000${index}-0000-4000-8000-00000000000${index}`, `answer ${index}`));
+    }
+    h.setBranch(branch);
+    await h.recover();
+    await h.flush();
+    const text = journalText(h.memoryDir);
+    assert.equal(text.includes("turn:a0000001"), false);
+    assert.equal(text.includes("turn:a0000000"), false);
+    assert.equal(text.includes("turn:a0000002"), true);
+    assert.equal(count(text, "turn:a000000"), 3);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("summarize.enabled = false writes no note and spends no model call", async () => {
+  const h = harness({ summarizeEnabled: false });
+  try {
+    h.setBranch([
+      userEntry("a0000000-0000-4000-8000-000000000001", "question"),
+      assistantEntry("a0000000-0000-4000-8000-000000000002", "answer"),
+    ]);
+    await h.recover();
+    h.request();
+    await h.flush();
+    assert.equal(journalText(h.memoryDir), "");
+    assert.deepEqual(h.prompts, []);
+    assert.equal(h.indexRequests(), 0);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("a configured [prompts] summarize template reaches the model", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "memsearch-prompt-"));
+  const promptFile = join(dir, "summarize.txt");
+  writeFileSync(promptFile, "You are {{AGENT_NAME}}'s memory clerk.");
+  const h = harness({ promptFile });
+  try {
+    h.setBranch([
+      userEntry("a0000000-0000-4000-8000-000000000001", "question"),
+      assistantEntry("a0000000-0000-4000-8000-000000000002", "answer"),
+    ]);
+    await h.recover();
+    await h.flush();
+    assert.deepEqual(h.prompts, ["You are Pi's memory clerk."]);
+  } finally {
+    h.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

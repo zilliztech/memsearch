@@ -20,11 +20,11 @@ import {
   WatchProcess as WatchProcessClass,
   detectCommand,
   embeddingArgs,
-  invalidatePiConfig,
   isRemoteMilvus,
   loadPiConfig,
   logPi,
   memoryPath,
+  resolveEffectiveCollection,
   run,
   stateDir,
 } from "./runtime.ts";
@@ -37,6 +37,8 @@ const FLUSH_ON_SHUTDOWN_MS = 8_000;
 
 interface Session {
   scope: Scope;
+  /** Collection the CLI actually uses: explicit `[milvus] collection` or derived. */
+  effectiveCollection: string;
   config: PiConfig;
   indexer: IndexScheduler;
   watcher: WatchProcess;
@@ -80,16 +82,24 @@ export default function memsearchPi(pi: ExtensionAPI): void {
       config: async () => resolved,
       indexer,
       watcher,
+      maintenance,
     });
+    // Commands pass `--default-collection`, so the derived name is only the
+    // fallback: resolve the winner once for display (hint + `/memsearch:status`)
+    // and reuse the same round trip to learn whether Milvus is remote.
+    const [effectiveCollection, uri] = await Promise.all([
+      resolveEffectiveCollection(command, scope.root, scope.collection),
+      milvusUri(command, scope.root, scope.collection),
+    ]);
 
-    session = { scope: sessionScope, config: resolved, indexer, watcher, maintenance, capture };
+    session = { scope: sessionScope, effectiveCollection, config: resolved, indexer, watcher, maintenance, capture };
 
     // Startup index covers edits made while no session was open; per-write
     // indexing keeps the current session searchable (§6.6).
     indexer.request();
     // Remote Milvus is multi-writer, so an external watcher is safe there;
     // embedded Lite would lock its own database file.
-    if (isRemoteMilvus(await milvusUri(command, scope.root, scope.collection))) await watcher.ensure();
+    if (isRemoteMilvus(uri)) await watcher.ensure();
     if (event.reason === "resume" || event.reason === "fork") await capture.recover(ctx);
     maintenance.wake();
   });
@@ -101,7 +111,7 @@ export default function memsearchPi(pi: ExtensionAPI): void {
 
     const text = buildMemoryContext({
       memoryDir: current.scope.memoryDir,
-      collection: current.scope.collection,
+      collection: current.effectiveCollection,
       cliAvailable: Boolean(command),
       hint: CLI_MISSING_HINT,
     });
@@ -159,7 +169,6 @@ export default function memsearchPi(pi: ExtensionAPI): void {
   registerCommands(pi, {
     session: () => session,
     command: () => command,
-    reload: () => invalidatePiConfig(),
   });
 }
 
@@ -179,7 +188,6 @@ async function milvusUri(
 interface CommandDeps {
   session(): Session | undefined;
   command(): ReturnType<typeof detectCommand>;
-  reload(): void;
 }
 
 /** Slash commands (§6.13); non-interactive runs print instead of notifying. */
@@ -199,7 +207,10 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
       say(
         ctx,
         [
-          `collection: ${current.scope.collection}`,
+          `collection: ${current.effectiveCollection}`,
+          ...(current.effectiveCollection === current.scope.collection
+            ? []
+            : [`derived collection: ${current.scope.collection} (overridden by config)`]),
           `memory: ${current.scope.memoryDir}`,
           `cli: ${deps.command()?.join(" ") ?? "not found"}`,
           `watch: ${existsSync(pidFile) ? "running" : "not running (Lite indexes on write)"}`,

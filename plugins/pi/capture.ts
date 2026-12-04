@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-wor
 import { appendFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   type Command,
   type IndexScheduler,
@@ -134,12 +134,69 @@ function sessionIdOf(entries: readonly SessionEntry[]): string {
   return entries[0]?.id ?? "unknown";
 }
 
+interface TurnMessage {
+  index: number;
+  entry: SessionEntry;
+  message: MessageLike;
+}
+
+function messageList(entries: readonly SessionEntry[]): TurnMessage[] {
+  const messages: TurnMessage[] = [];
+  entries.forEach((entry, index) => {
+    const message = messageOf(entry);
+    if (message) messages.push({ index, entry, message });
+  });
+  return messages;
+}
+
+function isRealUser(message: MessageLike): boolean {
+  return message.role === "user" && !isInjectedUserText(contentText(message.content));
+}
+
 /**
- * Extract the last real user message and everything after it.
+ * Every completed user→assistant turn in `entries`, oldest first.
  *
- * A turn is only capturable once it completed: the last assistant message must
- * carry `stopReason === "stop"`, which excludes aborted, errored and
- * tool-still-running tails.
+ * A turn is only capturable once it completed: the last assistant message
+ * before the next user message must carry `stopReason === "stop"`, which
+ * excludes aborted, errored and tool-still-running tails. Enumerating turns
+ * instead of re-slicing the branch is what lets recovery fill each distinct
+ * gap exactly once.
+ */
+export function extractTurns(
+  entries: readonly SessionEntry[],
+  sessionId: string,
+  sessionFile: string,
+): Turn[] {
+  const messages = messageList(entries);
+  const users = messages
+    .map((item, position) => ({ item, position }))
+    .filter(({ item }) => isRealUser(item.message));
+
+  const turns: Turn[] = [];
+  users.forEach(({ item: user, position }, index) => {
+    const tail = messages.slice(position + 1, users[index + 1]?.position ?? messages.length);
+    const assistant = tail.filter(({ message }) => message.role === "assistant").at(-1);
+    if (!assistant || assistant.message.stopReason !== "stop") return;
+
+    const userText = renderUser(user.message);
+    const at = new Date(user.entry.timestamp ?? Date.now());
+    turns.push({
+      turnId: user.entry.id,
+      sessionId,
+      sessionFile,
+      at: Number.isNaN(at.getTime()) ? new Date() : at,
+      userText,
+      conversation: [`[User]: ${userText}`, renderAssistant(tail)].join("\n\n"),
+    });
+  });
+  return turns;
+}
+
+/**
+ * The newest real user turn, but only when that turn completed.
+ *
+ * Deliberately keyed on the newest user message: a settle after an aborted turn
+ * must capture nothing rather than reach back to the previous turn.
  */
 export function extractTurn(
   entries: readonly SessionEntry[],
@@ -147,14 +204,7 @@ export function extractTurn(
   sessionFile: string,
   cursorTurnId?: string,
 ): Turn | undefined {
-  const messages: { index: number; entry: SessionEntry; message: MessageLike }[] = [];
-  entries.forEach((entry, index) => {
-    const message = messageOf(entry);
-    if (message) messages.push({ index, entry, message });
-  });
-
-  const users = messages.filter(({ message }) => message.role === "user" && !isInjectedUserText(contentText(message.content)));
-  const lastUser = users.at(-1);
+  const lastUser = messageList(entries).filter(({ message }) => isRealUser(message)).at(-1);
   if (!lastUser) return undefined;
 
   // Fast path only: the anchor comparison is what guarantees idempotency.
@@ -163,20 +213,7 @@ export function extractTurn(
     if (cursor >= 0 && lastUser.index <= cursor) return undefined;
   }
 
-  const tail = messages.filter(({ index }) => index > lastUser.index);
-  const assistant = tail.filter(({ message }) => message.role === "assistant").at(-1);
-  if (!assistant || assistant.message.stopReason !== "stop") return undefined;
-
-  const userText = renderUser(lastUser.message);
-  const at = new Date(lastUser.entry.timestamp ?? Date.now());
-  return {
-    turnId: lastUser.entry.id,
-    sessionId,
-    sessionFile,
-    at: Number.isNaN(at.getTime()) ? new Date() : at,
-    userText,
-    conversation: [`[User]: ${userText}`, renderAssistant(tail)].join("\n\n"),
-  };
+  return extractTurns(entries, sessionId, sessionFile).find((turn) => turn.turnId === lastUser.entry.id);
 }
 
 /** Anchor id: the first 8 characters of the entry id (prefix-matched by `--turn`). */
@@ -358,6 +395,8 @@ export interface CaptureDeps {
   config(): Promise<PiConfig>;
   indexer: IndexScheduler;
   watcher: WatchProcess;
+  /** Optional: a fresh note can make a background maintenance pass due. */
+  maintenance?: { wake(): void };
 }
 
 /**
@@ -381,10 +420,30 @@ export class CaptureCoordinator {
     return this.lastCaptureAt;
   }
 
-  /** Queue a capture for the newest completed turn; never throws into the host. */
+  /**
+   * Queue a capture for the newest completed turn; never throws into the host.
+   *
+   * The Turn is frozen here, at `agent_settled` time: the queue may still be
+   * summarizing an earlier turn when the next one settles, so re-reading the
+   * branch at drain time would jump to the newest turn and drop the one in
+   * between.
+   */
   request(ctx: ExtensionContext): void {
+    let turn: Turn | undefined;
+    try {
+      const entries = ctx.sessionManager.getBranch();
+      const { id, file } = this.sessionInfo(ctx, entries);
+      turn = extractTurn(entries, id, file, this.cursor(entries));
+    } catch (error) {
+      logPi(`capture snapshot failed: ${(error as Error).message}`);
+      return;
+    }
+    if (turn) this.enqueue(ctx, turn);
+  }
+
+  private enqueue(ctx: ExtensionContext, turn: Turn): void {
     this.chain = this.chain
-      .then(() => this.captureLatest(ctx))
+      .then(() => this.captureTurn(ctx, turn))
       .catch((error) => logPi(`capture failed: ${(error as Error).message}`));
   }
 
@@ -415,40 +474,32 @@ export class CaptureCoordinator {
     return { id, file };
   }
 
-  private async captureLatest(ctx: ExtensionContext): Promise<void> {
-    const config = await this.deps.config();
-    if (!config.captureEnabled) return;
-    const entries = ctx.sessionManager.getBranch();
-    const { id, file } = this.sessionInfo(ctx, entries);
-    const turn = extractTurn(entries, id, file, this.cursor(entries));
-    if (!turn) return;
-    await this.captureTurn(ctx, turn, config);
-  }
-
   /**
-   * Fill gaps after a crash or a missed `agent_settled`: walk the branch
-   * backwards and capture up to `recover_turns` completed turns whose anchors
-   * are missing.
+   * Fill gaps after a crash or a missed `agent_settled`: keep the newest
+   * `recover_turns` completed turns whose anchors are missing and queue them
+   * oldest-first. It never awaits a summarizer, so resuming a session stays
+   * instant.
    */
   async recover(ctx: ExtensionContext): Promise<void> {
     try {
       const config = await this.deps.config();
-      if (!config.captureEnabled || config.recoverTurns <= 0) return;
+      if (!config.captureEnabled || !config.summarizeEnabled || config.recoverTurns <= 0) return;
       const entries = ctx.sessionManager.getBranch();
       const { id, file } = this.sessionInfo(ctx, entries);
-      const completed: Turn[] = [];
-      for (let index = entries.length - 1; index >= 0 && completed.length < config.recoverTurns; index--) {
-        const slice = entries.slice(index);
-        const turn = extractTurn(slice, id, file);
-        if (turn && !anchorExists(this.scope.memoryDir, turn)) completed.push(turn);
-      }
-      for (const turn of completed.reverse()) await this.captureTurn(ctx, turn, config);
+      const missing = extractTurns(entries, id, file)
+        .filter((turn) => !anchorExists(this.scope.memoryDir, turn))
+        .slice(-config.recoverTurns);
+      for (const turn of missing) this.enqueue(ctx, turn);
     } catch (error) {
       logPi(`recover failed: ${(error as Error).message}`);
     }
   }
 
-  private async captureTurn(ctx: ExtensionContext, turn: Turn, config: PiConfig): Promise<void> {
+  private async captureTurn(ctx: ExtensionContext, turn: Turn): Promise<void> {
+    const config = await this.deps.config();
+    // `summarize.enabled = false` means "do not spend a model call and do not
+    // write a note" — the journal only ever holds model-written summaries.
+    if (!config.captureEnabled || !config.summarizeEnabled) return;
     const summary = await this.summarize(ctx, turn, config);
     const written = appendTurn(this.scope.memoryDir, turn, summary);
     if (!written) return;
@@ -459,6 +510,9 @@ export class CaptureCoordinator {
       logPi(`cursor append failed: ${(error as Error).message}`);
     }
     this.deps.indexer.request();
+    // A new note may make a maintenance task due. The runner still decides
+    // (enabled, digest change, min_interval_hours), so this is only a hint.
+    this.deps.maintenance?.wake();
   }
 
   /**
@@ -467,10 +521,13 @@ export class CaptureCoordinator {
    */
   private async summarize(ctx: ExtensionContext, turn: Turn, config: PiConfig): Promise<string> {
     const turnText = truncate(turn.conversation, config.summarizeMaxInputChars);
+    const systemPrompt = this.systemPrompt(config);
     const provider = config.summarizeProvider.trim();
     const command = this.deps.readCommand();
 
     if (provider && provider !== "native" && command) {
+      // The CLI reads the same `[prompts] summarize` file and the same
+      // `plugins.pi.summarize.*` provider/model, so both paths agree.
       try {
         const output = await runWithInput(
           command,
@@ -487,20 +544,45 @@ export class CaptureCoordinator {
       }
     }
 
-    const native = await this.summarizeWithHostModel(ctx, turnText, config);
+    const native = await this.summarizeWithHostModel(ctx, turnText, systemPrompt, config);
     if (native) return native;
 
-    const fallback = await this.summarizeWithChildProcess(turnText, config);
+    const fallback = await this.summarizeWithChildProcess(turnText, systemPrompt, config);
     if (fallback) return fallback;
 
     return deterministicSummary(turn) || UNAVAILABLE_SUMMARY;
   }
 
   /**
+   * `[prompts] summarize` (a template file, resolved like the CLI does) wins
+   * over the bundled template so every summarizer path shares one prompt.
+   */
+  private systemPrompt(config: PiConfig): string {
+    const configured = config.summarizePrompt.trim();
+    if (!configured) return bundledSummarizePrompt();
+    const expanded = configured.startsWith("~")
+      ? join(homedir(), configured.slice(1))
+      : resolve(this.scope.root, configured);
+    try {
+      const template = readFileSync(expanded, "utf-8");
+      if (template.trim()) return renderSummarizePrompt(template);
+      logPi(`summarize prompt ${configured} is empty; using the bundled template`);
+    } catch (error) {
+      logPi(`summarize prompt ${configured} unreadable (${(error as Error).message}); using the bundled template`);
+    }
+    return bundledSummarizePrompt();
+  }
+
+  /**
    * Native path: spend the session model (or the cheaper configured one) on an
    * out-of-band completion. It never enters the session, so no recursion.
    */
-  private async summarizeWithHostModel(ctx: ExtensionContext, turnText: string, config: PiConfig): Promise<string | undefined> {
+  private async summarizeWithHostModel(
+    ctx: ExtensionContext,
+    turnText: string,
+    systemPrompt: string,
+    config: PiConfig,
+  ): Promise<string | undefined> {
     const registry = ctx.modelRegistry;
     if (!registry || !ctx.model) return undefined;
     let model = ctx.model;
@@ -519,7 +601,7 @@ export class CaptureCoordinator {
       const result = await registry.complete(
         model,
         {
-          systemPrompt: bundledSummarizePrompt(),
+          systemPrompt,
           messages: [{ role: "user", content: turnText, timestamp: Date.now() }],
         },
         { signal: AbortSignal.timeout(NATIVE_TIMEOUT_MS), maxTokens: 800 },
@@ -535,19 +617,23 @@ export class CaptureCoordinator {
    * Last-resort child process. A cold agent start per turn is expensive, so it
    * is level 3 only; the recursion guards keep the child from capturing itself.
    */
-  private async summarizeWithChildProcess(turnText: string, config: PiConfig): Promise<string | undefined> {
+  private async summarizeWithChildProcess(
+    turnText: string,
+    systemPrompt: string,
+    config: PiConfig,
+  ): Promise<string | undefined> {
     const invocation = piInvocation();
     const env: NodeJS.ProcessEnv = { ...process.env, MEMSEARCH_NO_WATCH: "1", MEMSEARCH_DISABLE: "1" };
-    const args = ["-p", "--no-session", "--no-tools", "--no-skills", "--no-context-files", "--system-prompt", bundledSummarizePrompt()];
+    const args = ["-p", "--no-session", "--no-tools", "--no-skills", "--no-context-files", "--system-prompt", systemPrompt];
     if (config.summarizeModel) args.push("--model", config.summarizeModel);
     args.push(turnText);
-    return new Promise<string | undefined>((resolve) => {
+    return new Promise<string | undefined>((settle) => {
       let settled = false;
       const done = (value?: string) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolve(value);
+        settle(value);
       };
       const child = spawnQuiet(invocation[0], [...invocation.slice(1), ...args], this.scope.root, env);
       const timer = setTimeout(() => {
