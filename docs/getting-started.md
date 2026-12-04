@@ -592,6 +592,10 @@ model = ""                    # empty = Codex plugin default
 provider = ""                 # empty/native = OpenCode native summarizer
 model = ""                    # native: empty = title-agent model, then host default
 
+[plugins.pi.summarize]
+provider = ""                 # empty/native = Pi's active model
+model = ""                    # e.g. "anthropic/claude-haiku"
+
 [plugins.openclaw.summarize]
 provider = ""                 # empty/native = OpenClaw native summarizer
 model = ""                    # empty = OpenClaw default agent model

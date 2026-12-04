@@ -98,6 +98,18 @@ When modifying hooks/skills, keep in mind:
 - Leave `model` unset in the Claude Code skills' frontmatter so users can choose a default through `CLAUDE_CODE_SUBAGENT_MODEL`. See [skill model selection](docs/platforms/claude-code/memory-recall.md#which-model-runs-the-skill) for precedence and overrides
 - `transcript.py` lives in the plugin directory (not in core library) since it is entirely Claude Code JSONL-specific
 
+### Pi Plugin (`plugins/pi/`)
+
+A native TypeScript extension package (`@zilliz/memsearch-pi`, installed with `pi install`) — no shell hooks, no per-session database:
+
+- **Event wiring** (`index.ts`): `session_start` resolves scope/collection and starts the indexer; `before_agent_start` writes one `memsearch` section into `systemPromptOptions.sections` (hash-checked, so prompt caching survives); `agent_settled` captures the finished turn; `session_before_switch`/`session_before_fork` flush first; `session_shutdown` stops the watcher and indexer.
+- **Summarization is in-process**: `ctx.modelRegistry.complete()` with the user's active Pi model is the default (`summarize.provider = "native"`), falling back to a managed `memsearch summarize` provider, then a `pi -p` subprocess, then a deterministic bullet. Do not port the Claude Code "summarize via `claude -p` on Stop" pattern here.
+- **Capture** reads the session branch at settle time (last real user message → leaf, requires a normal `stopReason`), appends to `.memsearch/memory/YYYY-MM-DD.md` under an anchor `<!-- session:<sid> turn:<8-char entry id> transcript:<abs path> -->`, and is idempotent per anchor across processes.
+- **Tools** are registered at load with lazy scope access: `memory_search`, `memory_get`, `memory_transcript` (transcript access restricted to the project root + Pi's session store).
+- `runtime.ts`, `scope.ts`, `derive-collection.ts`, and `scripts/derive-collection.sh` are **copies** of the `plugins/opencode/` versions with a source comment — cross-plugin imports are forbidden and `scripts/check-plugin-isolation.sh` enforces it. Pi diverges where the hosts differ (no SQLite store, no `ctx.generate.text`).
+- Skills and prompts are synced from `plugins/_shared/` via `scripts/sync-{skills,prompts,scripts}.sh`; `pi` had to be added to those scripts' platform lists or the plugin directory would never receive shared updates.
+- Known gap: the `[plugins.pi]` runtime knobs (`memory_dir`, `context_injection`, `capture.*`, `index.*`) are not yet fields of `PluginPlatformConfig`, so `memsearch config list` does not return them; the extension falls back to `DEFAULT_PI_CONFIG` plus `MEMSEARCH_PI_MEMORY_DIR`. Adding them to `src/memsearch/config.py` is the follow-up.
+
 ## Key Design Decisions
 
 - **Markdown is the source of truth.** Milvus is a derived index, rebuildable anytime from `.md` files.
@@ -122,6 +134,7 @@ When modifying hooks/skills, keep in mind:
 | **DeepSeek Harness plugin** | `plugins/dsh/package.json` | npm (`@zilliz/memsearch-dsh`, trusted publishing via `release-dsh.yml`) |
 | **OpenClaw plugin** | `plugins/openclaw/package.json` | ClawHub (`clawhub package publish`) |
 | **OpenCode plugin** | `plugins/opencode/package.json` | npm (`@zilliz/memsearch-opencode`, trusted publishing via `release.yml`) |
+| **Pi plugin** | `plugins/pi/package.json` | npm (`@zilliz/memsearch-pi`, trusted publishing via `release-pi.yml`) |
 
 Use the repository-local `$release-memsearch` skill for release operations. See
 `CLAUDE.local.md` for machine-specific development and published-artifact E2E rules.
