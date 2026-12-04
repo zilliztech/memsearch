@@ -994,6 +994,25 @@ test('writeCapture + captureExists: writes shared format and dedups', () => {
   }
 })
 
+test('writeCapture: daily file is named after the local date, not UTC', (t) => {
+  const prevTz = process.env.TZ
+  const dir = `${os.tmpdir()}/memsearch-localdate-${process.pid}`
+  // 23:30 UTC on 2026-03-10 is 07:30 on 2026-03-11 in UTC+8.
+  process.env.TZ = 'Asia/Shanghai'
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-03-10T23:30:00Z') })
+  try {
+    writeCapture(`${dir}/memory`, '- a note', 'session-tz', 1, '/path/db.jsonl')
+    assert.deepEqual(fs.readdirSync(`${dir}/memory`), ['2026-03-11.md'])
+    const content = fs.readFileSync(`${dir}/memory/2026-03-11.md`, 'utf-8')
+    assert.ok(content.startsWith('# 2026-03-11\n\n## Session 07:30\n'), 'heading matches local date and time')
+  } finally {
+    t.mock.timers.reset()
+    if (prevTz === undefined) delete process.env.TZ
+    else process.env.TZ = prevTz
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('memsearchDirFor: MEMSEARCH_DIR env wins (global scope)', () => {
   const prev = process.env.MEMSEARCH_DIR
   try {
