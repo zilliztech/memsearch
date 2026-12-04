@@ -1,0 +1,71 @@
+{
+  "name": "@zilliz/memsearch-pi",
+  "version": "0.1.0",
+  "description": "Persistent semantic memory for Pi: capture completed turns into markdown, index it in Milvus, and recall it with search/expand/transcript tools.",
+  "type": "module",
+  "main": "./index.ts",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "files": [
+    "index.ts",
+    "capture.ts",
+    "context.ts",
+    "tools.ts",
+    "runtime.ts",
+    "scope.ts",
+    "derive-collection.ts",
+    "maintenance.ts",
+    "scripts/*.py",
+    "scripts/*.sh",
+    "skills/",
+    "prompts/",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "memsearch",
+    "memory",
+    "semantic-search",
+    "milvus",
+    "agent-memory"
+  ],
+  "license": "MIT",
+  "author": "Zilliz",
+  "homepage": "https://github.com/zilliztech/memsearch/tree/main/plugins/pi",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zilliztech/memsearch.git",
+    "directory": "plugins/pi"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ],
+    "changelogPath": "./CHANGELOG.md"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.7.0 <2",
+    "@earendil-works/pi-ai": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.15",
+    "typescript": "^5.8.2"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}
