@@ -100,7 +100,9 @@ export default function memsearchPi(pi: ExtensionAPI): void {
     // Remote Milvus is multi-writer, so an external watcher is safe there;
     // embedded Lite would lock its own database file.
     if (isRemoteMilvus(uri)) await watcher.ensure();
-    if (event.reason === "resume" || event.reason === "fork") await capture.recover(ctx);
+    // Recovery snapshots and queues work in the background; session resume must
+    // not wait for config I/O or any queued summarizer calls.
+    if (event.reason === "resume" || event.reason === "fork") void capture.recover(ctx);
     maintenance.wake();
   });
 

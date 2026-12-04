@@ -352,7 +352,7 @@ function journalText(memoryDir: string): string {
   return file ? readFileSync(join(memoryDir, file), "utf-8") : "";
 }
 
-test("request freezes the turn so a slow summarizer cannot drop the next one", async () => {
+test("request freezes three turns so a slow summarizer cannot drop the middle one", async () => {
   const h = harness();
   try {
     h.setBranch([
@@ -368,14 +368,27 @@ test("request freezes the turn so a slow summarizer cannot drop the next one", a
       assistantEntry("b0000000-0000-4000-8000-000000000004", "second answer"),
     ]);
     h.request();
+
+    // Turn 2 is also queued when turn 3 settles.
+    h.setBranch([
+      userEntry("a0000000-0000-4000-8000-000000000001", "first question"),
+      assistantEntry("a0000000-0000-4000-8000-000000000002", "first answer"),
+      userEntry("b0000000-0000-4000-8000-000000000003", "second question"),
+      assistantEntry("b0000000-0000-4000-8000-000000000004", "second answer"),
+      userEntry("c0000000-0000-4000-8000-000000000005", "third question"),
+      assistantEntry("c0000000-0000-4000-8000-000000000006", "third answer"),
+    ]);
+    h.request();
     await h.flush();
     const text = journalText(h.memoryDir);
-    // Both anchors, oldest first: the second request must not overwrite the first.
+    // All anchors, oldest first: the queued snapshots must not overwrite one another.
     assert.equal(count(text, "turn:a0000000"), 1);
     assert.equal(count(text, "turn:b0000000"), 1);
+    assert.equal(count(text, "turn:c0000000"), 1);
     assert.ok(text.indexOf("turn:a0000000") < text.indexOf("turn:b0000000"));
-    assert.equal(h.indexRequests(), 2);
-    assert.equal(h.maintenanceWakes(), 2);
+    assert.ok(text.indexOf("turn:b0000000") < text.indexOf("turn:c0000000"));
+    assert.equal(h.indexRequests(), 3);
+    assert.equal(h.maintenanceWakes(), 3);
   } finally {
     h.cleanup();
   }
@@ -393,6 +406,8 @@ test("recover queues each missing turn exactly once", async () => {
       assistantEntry("c0000000-0000-4000-8000-000000000006", "third answer"),
     ]);
     await h.recover();
+    // Recovery only enqueues work; the blocked summarizer must not delay resume.
+    assert.equal(journalText(h.memoryDir), "");
     await h.flush();
     let text = journalText(h.memoryDir);
     for (const turn of ["turn:a0000000", "turn:b0000000", "turn:c0000000"]) {

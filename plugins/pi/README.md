@@ -60,6 +60,7 @@ summarize = "~/.memsearch/summarize.txt"   # template file; empty = bundled defa
 - **Markdown is the source of truth.** `.memsearch/` holds a rebuildable index; deleting it costs an re-index, not memory.
 - **Capture is idempotent.** The anchor `<!-- session:<id> turn:<8-char entry id> transcript:<abs path> -->` is checked before appending, and files are locked so concurrent projects cannot interleave writes.
 - **Recall is scoped.** Transcript reads are limited to the project checkout and Pi's session store; symlinks are resolved before the check.
+- **Maintenance is coalesced.** The runner is spawned detached after a note is written or a session starts, at most once per 5 seconds (`plugins.pi.index.min_interval_ms` can only lengthen that gap). Wakes that arrive in the meantime are not dropped: the pass that ends last runs once more, and the runner decides whether anything is actually due.
 - **The plugin is self-contained.** Code copied from `plugins/opencode` carries a source comment instead of importing across plugin directories; `scripts/check-plugin-isolation.sh` enforces it.
 
 ## Development
