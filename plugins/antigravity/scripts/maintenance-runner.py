@@ -167,10 +167,10 @@ def extract_task_json_output(output: str) -> str:
 def _reexec(argv: list[str], env: dict[str, str]) -> None:
     """Windows exec launches a child; wait and propagate its actual exit status."""
     if os.name == "nt":
-        # Suppress console allocation and keep output connected to the host.
+        # Suppress console allocation and keep the standard handles connected to the host.
         # GUI hosts may provide no usable stdout/stderr handles.
         streams = {}
-        for name, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
+        for name, stream in (("stdin", sys.stdin), ("stdout", sys.stdout), ("stderr", sys.stderr)):
             try:
                 stream.fileno()
             except (AttributeError, OSError, ValueError):
@@ -182,7 +182,6 @@ def _reexec(argv: list[str], env: dict[str, str]) -> None:
                 env=env,
                 check=False,
                 creationflags=_CREATE_NO_WINDOW,
-                stdin=subprocess.DEVNULL,
                 **streams,
             ).returncode
         )

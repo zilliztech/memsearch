@@ -29,6 +29,20 @@ def test_plugin_maintenance_runner_copies_match_shared() -> None:
         assert copied == shared
 
 
+def test_reexec_keeps_stdin_connected_to_the_child() -> None:
+    runner = Path(__file__).resolve().parents[1] / "plugins" / "_shared" / "scripts" / "maintenance-runner.py"
+    parent = (
+        "import os,runpy,sys\n"
+        "module = runpy.run_path(sys.argv[1])\n"
+        "module['_reexec']([sys.executable, '-c', 'print(input())'], os.environ.copy())\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", parent, str(runner)], input="host reply\n", capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "host reply"
+
+
 def test_plugin_maintenance_runner_uses_global_config(tmp_path: Path, monkeypatch) -> None:
     runner = _load_runner()
     project = tmp_path / "repo"
