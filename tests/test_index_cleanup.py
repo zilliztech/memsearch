@@ -202,6 +202,31 @@ async def test_initial_index_and_live_watch_share_ignore_policy(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_watch_indexes_every_file_changed_in_the_same_window(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    ms, store = make_memsearch([docs])
+    original_index_file = ms.index_file
+
+    async def slow_index_file(path: Path) -> int:
+        await asyncio.sleep(0.3)
+        return await original_index_file(path)
+
+    ms.index_file = slow_index_file
+    errors: list[BaseException] = []
+
+    watcher = ms.watch(debounce_ms=50, on_error=lambda event_type, exc, path: errors.append(exc))
+    try:
+        notes = [write_note(docs / f"{name}.md", f"# {name}\n\ntext {name}\n") for name in "abc"]
+        await asyncio.sleep(1.5)
+    finally:
+        watcher.stop()
+
+    assert errors == []
+    assert store.indexed_sources() == {str(note) for note in notes}
+
+
+@pytest.mark.asyncio
 async def test_index_with_report_captures_file_failures(tmp_path: Path) -> None:
     docs = tmp_path / "docs"
     good = write_note(docs / "good.md", "# Good\n\nalpha\n")
