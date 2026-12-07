@@ -46,10 +46,10 @@ Verify the CLI and the resolved settings:
 
 ```bash
 memsearch --version   # needs 0.5.0 or newer (the release that teaches `memsearch transcript` the Pi session dialect)
-memsearch config list --default-collection "$(bash plugins/pi/scripts/derive-collection.sh "$PWD")"
+memsearch config list
 ```
 
-`--default-collection` supplies the per-project name as a *default*; an explicit `[milvus] collection` in your config file still wins. The plugin always passes it that way, so index and search cannot end up on different collections.
+Use `/memsearch:status` inside Pi to see the plugin's effective collection and whether it differs from the derived per-project name. The plugin passes that derived name as a default on every CLI call; an explicit `[milvus] collection` in your config file still wins.
 
 The first session creates `.memsearch/` in the project (SQLite Milvus Lite database, index state) and `.memsearch/memory/` for the journals.
 
@@ -92,8 +92,12 @@ The plugin passes `--provider onnx` unless one of your config files names an emb
 Journals are plain Markdown in the project checkout, so they can be reviewed, committed, or deleted with normal tooling. The index lives in `.memsearch/` next to them and is rebuildable:
 
 ```bash
-memsearch index .memsearch/memory --default-collection "$(bash plugins/pi/scripts/derive-collection.sh "$PWD")"
+/memsearch:index
 ```
+
+When developing from a source checkout, the collection helper is also available
+as `bash plugins/pi/scripts/derive-collection.sh "$PWD"`; npm installations do
+not include that repository-relative path.
 
 Set `plugins.pi.memory_dir` (or `MEMSEARCH_PI_MEMORY_DIR`) to move the journals somewhere else, for example a directory you keep out of git.
 

@@ -21,10 +21,10 @@ The injected block says `[memsearch] Memory unavailable: the memsearch CLI was n
 
 ```bash
 uv tool install "memsearch[onnx]"
-memsearch config list --default-collection "$(bash plugins/pi/scripts/derive-collection.sh "$PWD")"
+memsearch config list
 ```
 
-The extension also tries `uvx --from "memsearch[onnx]" memsearch` when `uvx` is on `PATH`. If your CLI lives in a version-manager shim that Pi cannot see, add its directory to `PATH` before launching Pi. For the background maintenance pass only, `MEMSEARCH_PI_BIN` pins an absolute invocation.
+The extension also tries `uvx --from "memsearch[onnx]" memsearch` when `uvx` is on `PATH`. If your CLI lives in a version-manager shim that Pi cannot see, add its directory to `PATH` before launching Pi. For the background maintenance pass only, `MEMSEARCH_PI_BIN` pins an absolute invocation. Use `/memsearch:status` in Pi to inspect the effective collection; use `/memsearch:index` to rebuild the index.
 
 ## Nothing is captured
 
@@ -83,3 +83,6 @@ The plugin uses `bash` for collection derivation when available and falls back t
 ```bash
 bash plugins/pi/scripts/derive-collection.sh .
 ```
+
+This repository-relative command is for plugin development from a source
+checkout. It is not available after installing `npm:@zilliz/memsearch-pi`.
