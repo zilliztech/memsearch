@@ -42,7 +42,6 @@ keep search/expand.
 enabled = true
 provider = "native"   # native = in-process, uses the current Pi session model
 model = ""            # empty = current session model; set a cheaper model to cut cost
-prompt = ""
 max_input_chars = 8000
 
 [plugins.pi.project_review]
@@ -95,8 +94,8 @@ index.min_interval_ms = 0
 
 Extensions are loaded per Pi process: start a new session (or `/reload`) after
 changing extension code or installing/updating the package. TOML changes such as
-`[plugins.pi.summarize]` apply on the next capture, recall, index, or
-maintenance invocation. Capture is triggered on `agent_settled`, and indexing
-runs after each write, so a brand-new memory is searchable within the same
-session. Check `.memsearch/memory/` for the journal and `memsearch stats` for the index when
-capture looks silent.
+`[plugins.pi.summarize]` and `[prompts] summarize` are read when the extension
+loads, so restart Pi or run `/reload` after changing them. Capture is triggered
+on `agent_settled`, and indexing runs after each write, so a brand-new memory is
+searchable within the same session. Check `.memsearch/memory/` for the journal
+and `memsearch stats` for the index when capture looks silent.
