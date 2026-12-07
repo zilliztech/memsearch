@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -67,12 +68,13 @@ function fixture(t, mode, timeout, { accelerate = true, slow = true } = {}) {
     // Observe the actual configured deadline without waiting thirty seconds.
     return originalTimeout(callback, accelerate && !indexing ? Math.min(milliseconds, 100) : milliseconds, ...args)
   })
-  t.after(() => {
+  t.after(async () => {
     for (const timer of intervals) clearInterval(timer)
     process.chdir(cwd)
     for (const key of Object.keys(process.env)) if (!(key in environment)) delete process.env[key]
     Object.assign(process.env, environment)
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    // Let child exit/close events drain while Windows releases directory handles.
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
   const listeners = {}
   apply({
