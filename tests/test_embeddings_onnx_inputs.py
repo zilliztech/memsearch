@@ -59,3 +59,12 @@ def test_token_type_ids_omitted_when_model_does_not_declare_it() -> None:
     e._encode(["hello"])
     assert session.last_feed is not None
     assert set(session.last_feed) == {"input_ids", "attention_mask"}
+
+
+def test_input_ids_and_attention_mask_are_int64() -> None:
+    """ONNX models expect int64; platform default int is int32 on Windows."""
+    e, session = _make(needs_token_type_ids=False)
+    e._encode(["hello"])
+    assert session.last_feed is not None
+    assert session.last_feed["input_ids"].dtype == np.int64
+    assert session.last_feed["attention_mask"].dtype == np.int64
