@@ -24,7 +24,7 @@ Commands: `/memsearch:status`, `/memsearch:index`, `/memsearch:search <query>`.
 
 ## Requirements
 
-Pi 1.7+, Node.js 22.18+, and `memsearch >= 0.5.0` (the release that teaches `memsearch transcript` the Pi session dialect) on `PATH` (or `uvx` available; the plugin then uses `uvx --from "memsearch[onnx]" memsearch`). Python is only needed for the optional background maintenance pass.
+Pi 1.7+, Node.js 22.18+, and `memsearch >= 0.4.28` (the release that teaches `memsearch transcript` the Pi session dialect) on `PATH` (or `uvx` available; the plugin then uses `uvx --from "memsearch[onnx]" memsearch`). Python is only needed for the optional background maintenance pass.
 
 ## Configuration
 
