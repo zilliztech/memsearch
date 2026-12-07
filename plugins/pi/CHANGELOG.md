@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 - 2026-12-07
+
+- Publish through GitHub Actions with npm trusted publishing and build provenance.
+- Runtime code is unchanged from 0.1.0.
+
 ## 0.1.0 - 2026-12-03
 
 First release of the Pi extension.
