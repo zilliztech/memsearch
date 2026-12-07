@@ -33,7 +33,7 @@
 
 ## 📰 What's New
 
-- **Antigravity support** — automatic memory capture with Hydrogen Low summaries, progressive recall, and optional background maintenance. See the [setup guide](docs/platforms/antigravity/installation.md).
+- **Antigravity and Pi support** — automatic memory capture, progressive recall, and optional background maintenance. Setup guides: [Antigravity](docs/platforms/antigravity/installation.md) · [Pi](docs/platforms/pi/installation.md).
 
 - **Optional Jev reranking** — rerank memory search results with Jev through the TypeSafe API, with no local model download. See [configuration](docs/home/configuration.md#optional-remote-reranking) and the [Chinese/English evaluation](evaluation/reranking-evaluation.md).
 

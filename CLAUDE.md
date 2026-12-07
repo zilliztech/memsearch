@@ -108,7 +108,7 @@ A native TypeScript extension package (`@zilliz/memsearch-pi`, installed with `p
 - **Tools** are registered at load with lazy scope access: `memory_search`, `memory_get`, `memory_transcript` (transcript access restricted to the project root + Pi's session store).
 - `runtime.ts`, `scope.ts`, `derive-collection.ts`, and `scripts/derive-collection.sh` are **copies** of the `plugins/opencode/` versions with a source comment — cross-plugin imports are forbidden and `scripts/check-plugin-isolation.sh` enforces it. Pi diverges where the hosts differ (no SQLite store, no `ctx.generate.text`).
 - Skills and prompts are synced from `plugins/_shared/` via `scripts/sync-{skills,prompts,scripts}.sh`; `pi` had to be added to those scripts' platform lists or the plugin directory would never receive shared updates.
-- Known gap: the `[plugins.pi]` runtime knobs (`memory_dir`, `context_injection`, `capture.*`, `index.*`) are not yet fields of `PluginPlatformConfig`, so `memsearch config list` does not return them; the extension falls back to `DEFAULT_PI_CONFIG` plus `MEMSEARCH_PI_MEMORY_DIR`. Adding them to `src/memsearch/config.py` is the follow-up.
+- Runtime settings (`memory_dir`, `context_injection`, `capture.*`, `index.*`) are exposed through `PluginPlatformConfig` and `memsearch config list`. Pi resolves them through the shared configuration layers, with `MEMSEARCH_PI_MEMORY_DIR` as an explicit environment override.
 
 ## Key Design Decisions
 
