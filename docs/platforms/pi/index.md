@@ -20,7 +20,7 @@ Continue with [installation](installation.md), [how capture works](how-it-works.
 |---|---|
 | Pi | `@earendil-works/pi-coding-agent` 1.7 or newer |
 | Node.js | 22.18 or newer (the extensions are loaded with type stripping) |
-| memsearch CLI | 0.5.0 or newer (the release that teaches `memsearch transcript` the Pi session format) on `PATH`, or installable through `uvx`; the plugin never installs it for you |
+| memsearch CLI | 0.4.28 or newer (the release that teaches `memsearch transcript` the Pi session format) on `PATH`, or installable through `uvx`; the plugin never installs it for you |
 | Python | Only for the optional background maintenance pass |
 
 The plugin detects the CLI at session start. If it is missing, the hint says so instead of advertising tools that cannot run, and capture is skipped.

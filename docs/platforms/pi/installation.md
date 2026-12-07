@@ -45,7 +45,7 @@ uv tool install "memsearch[onnx]"
 Verify the CLI and the resolved settings:
 
 ```bash
-memsearch --version   # needs 0.5.0 or newer (the release that teaches `memsearch transcript` the Pi session dialect)
+memsearch --version   # needs 0.4.28 or newer (the release that teaches `memsearch transcript` the Pi session dialect)
 memsearch config list
 ```
 
