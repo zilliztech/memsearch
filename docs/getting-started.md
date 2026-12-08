@@ -528,6 +528,10 @@ Writing to: /home/user/.memsearch/config.toml
 Config saved to /home/user/.memsearch/config.toml
 ```
 
+Plugin summarize routing and advanced maintenance are opt-in: each platform
+starts with a yes/no gate, disabled tasks skip their provider/model/path
+prompts, and platforms you skip keep their existing settings.
+
 Use `--project` to write allowlisted local indexing overrides to
 `.memsearch.toml` in the current directory:
 

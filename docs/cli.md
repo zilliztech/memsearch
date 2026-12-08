@@ -62,7 +62,11 @@ Higher-priority sources override lower-priority ones. Platform integrations use
 #### `memsearch config init`
 
 Launch an interactive wizard and write a TOML config file. Global mode walks
-through all configuration sections. Project mode writes only allowlisted local
+through all configuration sections. Plugin routing and maintenance are
+**opt-in**: every platform gets a cheap yes/no gate, and only the platforms you
+explicitly configure are written back, so a single-plugin setup never has to
+answer prompts for the other platforms. Skipped sections keep whatever the
+existing config file already holds. Project mode writes only allowlisted local
 indexing keys to `.memsearch.toml`. Newly generated files explicitly enable
 `.gitignore` discovery with `indexing.ignore_files = [".gitignore"]`; upgrades
 never rewrite existing config files.
@@ -98,14 +102,33 @@ Writing to: /home/user/.memsearch/config.toml
 
 -- Plugin summarize routing --
   Leave provider empty/native to keep each plugin's current native summarizer.
-  Codex automatic summaries enabled [Y/n]:
-  Codex summarize provider []:
-  Codex summarize model []:
+  Only platforms you opt into are written; skipped platforms keep their current settings.
+  Configure Claude Code summarize routing? [y/N]:
+  Configure Codex summarize routing? [y/N]:
+  Configure OpenCode summarize routing? [y/N]:
+  Configure OpenClaw summarize routing? [y/N]:
+  Configure Antigravity summarize routing? [y/N]:
+  Configure Pi summarize routing? [y/N]: y
+  Pi automatic summaries enabled [Y/n]:
+  Pi summarize provider [native]:
+  Pi summarize model []:
 
 -- Advanced maintenance --
   Disabled by default. Configure provider/model if you enable these tasks.
-  Codex project review enabled [y/N]:
-  Codex user profile enabled [y/N]:
+  Disabled tasks skip their remaining settings and keep any existing values.
+  Configure advanced maintenance? [y/N]: y
+  Claude Code project review enabled [y/N]:
+  Claude Code user profile enabled [y/N]:
+  ...
+  Pi project review enabled [y/N]: y
+  Pi project review provider [native]:
+  Pi project review model []:
+  Pi project review min interval hours [24]:
+  Pi project review input dir [.memsearch/memory]:
+  Pi project review output file [.memsearch/PROJECT.md]:
+  Pi user profile enabled [y/N]:
+  Antigravity memory to skill enabled [y/N]:
+  Pi memory to skill enabled [y/N]:
 
 -- Prompts --
   Leave empty to use built-in defaults.
@@ -115,6 +138,12 @@ Writing to: /home/user/.memsearch/config.toml
 
 Config saved to /home/user/.memsearch/config.toml
 ```
+
+Platform gates default to `y` when the config file already has settings for
+that platform, and maintenance defaults to `y` when any maintenance task is
+already enabled; answering `N` leaves those sections untouched. Within an
+opted-in platform, `N` for automatic summaries or for an individual maintenance
+task skips its provider, model, interval, and path prompts.
 
 Create a project-level config:
 
