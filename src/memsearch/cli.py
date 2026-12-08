@@ -15,6 +15,7 @@ from .config import (
     GLOBAL_CONFIG_PATH,
     PROJECT_CONFIG_PATH,
     ConfigEnvVarError,
+    ConfigParseError,
     MemSearchConfig,
     PluginMaintenanceTaskConfig,
     PluginMemoryToSkillConfig,
@@ -193,7 +194,13 @@ class _MemSearchGroup(click.Group):
 
     def main(self, *args, **kwargs):
         _configure_cli_streams()
-        return super().main(*args, **kwargs)
+        try:
+            return super().main(*args, **kwargs)
+        except ConfigParseError as exc:
+            # Malformed user config is a fixable mistake, not a crash: report it
+            # once for every command instead of printing a parser traceback.
+            click.echo(f"Configuration error: {exc}", err=True)
+            raise SystemExit(1) from None
 
 
 def _common_options(f):
@@ -1382,6 +1389,9 @@ def config_set(key: str, value: str, project: bool) -> None:
         set_config_value(key, value, project=project)
         target = PROJECT_CONFIG_PATH if project else GLOBAL_CONFIG_PATH
         click.echo(f"Set {key} = {value} in {target}")
+    except ConfigParseError:
+        # Reported centrally by _MemSearchGroup with the file and duplicate hints.
+        raise
     except (KeyError, ValueError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)

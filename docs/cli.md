@@ -145,6 +145,18 @@ already enabled; answering `N` leaves those sections untouched. Within an
 opted-in platform, `N` for automatic summaries or for an individual maintenance
 task skips its provider, model, interval, and path prompts.
 
+If an existing config file is not valid TOML, every command reports it instead
+of crashing, naming the file and any table declared twice:
+
+```bash
+$ memsearch config init
+Configuration error: Cannot parse /home/user/.memsearch/config.toml: Cannot declare ('plugins', 'pi', 'summarize') twice (at line 88, column 22)
+Each TOML table may only be declared once; merge the duplicate sections:
+  [plugins.pi.summarize] declared at lines 84 and 88
+```
+
+Nothing is written until the file parses again.
+
 Create a project-level config:
 
 ```bash

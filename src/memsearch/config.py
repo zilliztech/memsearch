@@ -8,6 +8,7 @@ Priority chain (lowest to highest):
 from __future__ import annotations
 
 import os
+import re
 import sys
 import warnings
 
@@ -456,13 +457,60 @@ def _dict_to_llm_config(section_data: dict[str, Any]) -> LLMConfig:
     return LLMConfig(**kwargs)
 
 
+class ConfigParseError(ValueError):
+    """Raised when a TOML config file cannot be parsed.
+
+    Carries a message that names the offending file (and duplicate table
+    declarations when present) so the CLI can report a fixable error instead
+    of a raw ``tomllib`` traceback.
+    """
+
+
+# A TOML table header, e.g. ``[plugins.pi.summarize]`` or ``[[array.of.tables]]``.
+_TABLE_HEADER_RE = re.compile(r"^\s*(\[\[?)\s*([^\[\]]+?)\s*(\]\]?)\s*(?:#.*)?$")
+
+
+def _duplicate_table_hint(text: str) -> str:
+    """List repeated ``[table]`` declarations with both line numbers.
+
+    Duplicate tables are by far the most common hand-editing mistake; naming
+    every collision saves the user from counting lines themselves. Arrays of
+    tables (``[[name]]``) may legally repeat, so they are ignored.
+    """
+    seen: dict[str, int] = {}
+    duplicates: list[str] = []
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        match = _TABLE_HEADER_RE.match(raw)
+        if not match:
+            continue
+        is_array_header = match.group(1) == "[[" or match.group(3) == "]]"
+        if is_array_header:
+            continue
+        header = match.group(2)
+        first = seen.get(header)
+        if first is None:
+            seen[header] = lineno
+        else:
+            duplicates.append(f"  [{header}] declared at lines {first} and {lineno}")
+    if not duplicates:
+        return ""
+    return "\nEach TOML table may only be declared once; merge the duplicate sections:\n" + "\n".join(duplicates)
+
+
 def load_config_file(path: Path | str) -> dict[str, Any]:
-    """Read a TOML config file, returning a nested dict (or {} if missing)."""
+    """Read a TOML config file, returning a nested dict (or {} if missing).
+
+    Raises :class:`ConfigParseError` for malformed TOML so callers can report
+    the file and the problem instead of surfacing a library traceback.
+    """
     p = Path(path).expanduser()
     if not p.is_file():
         return {}
-    with open(p, "rb") as f:
-        return tomllib.load(f)
+    text = p.read_text(encoding="utf-8")
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigParseError(f"Cannot parse {p}: {exc}{_duplicate_table_hint(text)}") from exc
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
