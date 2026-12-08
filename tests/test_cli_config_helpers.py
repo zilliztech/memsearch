@@ -492,3 +492,26 @@ def test_config_list_default_collection_uses_resolved_priority(tmp_path: Path, m
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["milvus"]["collection"] == "derived_collection"
+
+
+def test_wizard_asks_base_url_before_model(tmp_path: Path, monkeypatch) -> None:
+    """Endpoint first, then model: an OpenAI-compatible URL decides which models exist."""
+    target = tmp_path / "config.toml"
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+    _confirms, prompts = _install_wizard_responder(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["config", "init"])
+
+    assert result.exit_code == 0, result.output
+    embedding_provider = "  Provider (openai/google/voyage/jina/mistral/ollama/local/onnx)"
+    llm_provider = "  Provider (empty/openai/anthropic/gemini)"
+    detail_order = ["  Base URL (empty for default, or env:VAR_NAME)", "  Model"]
+    assert prompts[prompts.index(embedding_provider) + 1 : prompts.index(embedding_provider) + 3] == detail_order
+    assert prompts[prompts.index(llm_provider) + 1 : prompts.index(llm_provider) + 3] == detail_order
+
+    saved = target.read_text()
+    embedding_block = saved.split("[embedding]", 1)[1].split("[", 1)[0]
+    llm_block = saved.split("[llm]", 1)[1].split("[", 1)[0]
+    assert embedding_block.index("base_url") < embedding_block.index("model")
+    assert llm_block.index("base_url") < llm_block.index("model")

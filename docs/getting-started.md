@@ -518,6 +518,7 @@ Writing to: /home/user/.memsearch/config.toml
 
 ── Embedding ──
   Provider (openai/google/voyage/jina/mistral/ollama/local/onnx) [openai]:
+  Base URL (empty for default, or env:VAR_NAME) []:
   Model (empty for provider default) []:
 
 ── Chunking ──
@@ -558,8 +559,8 @@ collection = "memsearch_chunks"
 
 [embedding]
 provider = "openai"
-model = ""
 base_url = ""
+model = ""
 api_key = ""
 
 [chunking]
@@ -576,12 +577,13 @@ prompt_file = ""
 
 [llm]                        # LLM settings for memsearch compact
 provider = ""                # empty = compact defaults to openai
+base_url = ""
 model = ""
 
 [llm.providers.openai]        # optional named providers for plugin summarization
 type = "openai"               # openai/openai-compatible/anthropic/gemini
-model = "gpt-5-mini"
 base_url = ""
+model = "gpt-5-mini"
 api_key = "env:OPENAI_API_KEY"
 
 [plugins.claude-code.summarize] # optional plugin-specific summarize routing
@@ -636,8 +638,8 @@ The `embedding.base_url` and `embedding.api_key` fields allow using any OpenAI-c
 # .memsearch.toml — Azure OpenAI example
 [embedding]
 provider = "openai"
-model = "text-embedding-3-small"
 base_url = "https://my-resource.openai.azure.com"
+model = "text-embedding-3-small"
 api_key = "env:AZURE_OPENAI_API_KEY"
 ```
 
@@ -645,8 +647,8 @@ api_key = "env:AZURE_OPENAI_API_KEY"
 # ~/.memsearch/config.toml — local vLLM example
 [embedding]
 provider = "openai"
-model = "BAAI/bge-small-en-v1.5"
 base_url = "http://localhost:8000/v1"
+model = "BAAI/bge-small-en-v1.5"
 api_key = "dummy"
 ```
 

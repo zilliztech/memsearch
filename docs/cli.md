@@ -87,6 +87,7 @@ Writing to: /home/user/.memsearch/config.toml
 
 -- Embedding --
   Provider (openai/google/voyage/jina/mistral/ollama/local/onnx) [openai]:
+  Base URL (empty for default, or env:VAR_NAME) []:
   Model (empty for provider default) []:
 
 -- Chunking --
@@ -98,6 +99,7 @@ Writing to: /home/user/.memsearch/config.toml
 
 -- LLM (for memsearch compact) --
   Provider (empty/openai/anthropic/gemini) []:
+  Base URL (empty for default, or env:VAR_NAME) []:
   Model []:
 
 -- Plugin summarize routing --
@@ -268,12 +270,13 @@ prompt_file = ""
 
 [llm]
 provider = ""
+base_url = ""
 model = ""
 
 [llm.providers.openai]
 type = "openai"
-model = "gpt-5-mini"
 base_url = ""
+model = "gpt-5-mini"
 api_key = "env:OPENAI_API_KEY"
 
 [plugins.claude-code.summarize]

@@ -68,9 +68,9 @@ class MilvusConfig:
 @dataclass
 class EmbeddingConfig:
     provider: str = "openai"
+    base_url: str = ""  # OpenAI-compatible endpoint URL
     model: str = ""
     batch_size: int = 0  # 0 = use provider default
-    base_url: str = ""  # OpenAI-compatible endpoint URL
     api_key: str = ""  # API key (supports "env:VAR_NAME" syntax)
 
 
@@ -120,8 +120,8 @@ class LLMConfig:
     """
 
     provider: str = ""  # empty = compact defaults to openai; "openai"/"anthropic"/"gemini" for explicit
-    model: str = ""
     base_url: str = ""  # OpenAI-compatible endpoint URL
+    model: str = ""
     api_key: str = ""  # API key (supports "env:VAR_NAME" syntax)
     providers: dict[str, LLMProviderConfig] = field(default_factory=dict)
 
@@ -131,8 +131,8 @@ class LLMProviderConfig:
     """Named LLM provider settings for plugin summarization routing."""
 
     type: str = ""
-    model: str = ""
     base_url: str = ""
+    model: str = ""
     api_key: str = ""  # supports "env:VAR_NAME" syntax
 
 

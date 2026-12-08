@@ -1232,14 +1232,14 @@ def config_init(project: bool) -> None:
         default=current.embedding.provider,
     )
     _emb_provider = result["embedding"]["provider"]
+    result["embedding"]["base_url"] = click.prompt(
+        "  Base URL (empty for default, or env:VAR_NAME)",
+        default=current.embedding.base_url,
+    )
     _emb_model_default = current.embedding.model or _embedding_defaults.get(_emb_provider, "")
     result["embedding"]["model"] = click.prompt(
         "  Model",
         default=_emb_model_default,
-    )
-    result["embedding"]["base_url"] = click.prompt(
-        "  Base URL (empty for default, or env:VAR_NAME)",
-        default=current.embedding.base_url,
     )
     result["embedding"]["api_key"] = click.prompt(
         "  API key (empty for env default, or env:VAR_NAME)",
@@ -1285,14 +1285,14 @@ def config_init(project: bool) -> None:
         default=current.llm.provider,
     )
     _llm_provider = result["llm"]["provider"]
+    result["llm"]["base_url"] = click.prompt(
+        "  Base URL (empty for default, or env:VAR_NAME)",
+        default=current.llm.base_url,
+    )
     _llm_model_default = current.llm.model or _llm_defaults.get(_llm_provider, "")
     result["llm"]["model"] = click.prompt(
         "  Model",
         default=_llm_model_default,
-    )
-    result["llm"]["base_url"] = click.prompt(
-        "  Base URL (empty for default, or env:VAR_NAME)",
-        default=current.llm.base_url,
     )
     result["llm"]["api_key"] = click.prompt(
         "  API key (empty for env default, or env:VAR_NAME)",
