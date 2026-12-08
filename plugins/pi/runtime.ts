@@ -369,13 +369,41 @@ export function stateDir(memoryDir: string): string {
   return basename(parent) === ".memsearch" ? parent : join(memoryDir, ".memsearch");
 }
 
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/**
+ * Local calendar day (`YYYY-MM-DD`). Log files must roll over at local midnight:
+ * `toISOString()` would split a local day at the UTC boundary and file the first
+ * hours of a day under yesterday's name in every timezone east of UTC.
+ */
+export function logDay(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+/**
+ * Local timestamp (`YYYY-MM-DDTHH:mm:ss.SSS+HH:MM`). Never `toISOString()`:
+ * a UTC stamp from a log written at 10:50 local in UTC+8 reads as 02:50, which
+ * is actively misleading when debugging a failed capture or index pass.
+ * The offset is explicit, so a pasted line still resolves to one instant.
+ */
+export function logTimestamp(date: Date): string {
+  const offset = -date.getTimezoneOffset();
+  const sign = offset < 0 ? "-" : "+";
+  const absolute = Math.abs(offset);
+  const zone = `${sign}${pad2(Math.floor(absolute / 60))}:${pad2(absolute % 60)}`;
+  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  const millis = String(date.getMilliseconds()).padStart(3, "0");
+  return `${logDay(date)}T${time}.${millis}${zone}`;
+}
+
 /** Diagnostics never reach the host context; they land in ~/.memsearch/logs. */
-export function logPi(message: string): void {
+export function logPi(message: string, now: Date = new Date()): void {
   try {
     const dir = join(homedir(), ".memsearch", "logs");
     mkdirSync(dir, { recursive: true });
-    const day = new Date().toISOString().slice(0, 10);
-    appendFileSync(join(dir, `pi-${day}.log`), `${new Date().toISOString()} ${message}\n`);
+    appendFileSync(join(dir, `pi-${logDay(now)}.log`), `${logTimestamp(now)} ${message}\n`);
   } catch { /* logging must never break a turn */ }
 }
 

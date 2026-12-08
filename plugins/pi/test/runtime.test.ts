@@ -8,6 +8,9 @@ import {
   IndexScheduler,
   embeddingArgs,
   isRemoteMilvus,
+  logDay,
+  logPi,
+  logTimestamp,
   memoryPath,
   parsePiConfig,
   redacted,
@@ -218,6 +221,69 @@ test("index and watch pass --default-collection so an explicit collection wins",
     assert.equal(args[args.indexOf("--default-collection") + 1], "ms_repo_1a2b3c4d");
   } finally {
     rmSync(cli.dir, { recursive: true, force: true });
+  }
+});
+
+test("diagnostic logs use the local clock, not UTC", () => {
+  const previous = process.env.TZ;
+  process.env.TZ = "Asia/Shanghai";
+  try {
+    // 02:50:59.077Z is 10:50:59.077 in UTC+8 — the exact shape of the bug report.
+    const instant = new Date("2026-12-08T02:50:59.077Z");
+    assert.equal(logDay(instant), "2026-12-08");
+    assert.equal(logTimestamp(instant), "2026-12-08T10:50:59.077+08:00");
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});
+
+test("log files roll over at local midnight, not the UTC boundary", () => {
+  const previous = process.env.TZ;
+  process.env.TZ = "Asia/Shanghai";
+  try {
+    // 2026-12-07T23:30Z is already 2026-12-08 07:30 locally.
+    const instant = new Date("2026-12-07T23:30:00.000Z");
+    assert.equal(logDay(instant), "2026-12-08");
+    assert.equal(logTimestamp(instant), "2026-12-08T07:30:00.000+08:00");
+
+    // A negative offset still formats with an explicit sign and real hours.
+    process.env.TZ = "America/New_York";
+    const west = new Date("2026-12-08T02:50:59.077Z");
+    assert.equal(logDay(west), "2026-12-07");
+    assert.equal(logTimestamp(west), "2026-12-07T21:50:59.077-05:00");
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});
+
+test("logPi writes one local-day file with a local timestamp", () => {
+  const previousTz = process.env.TZ;
+  const previousHome = process.env.HOME;
+  const home = mkdtempSync(join(tmpdir(), "memsearch-log-home-"));
+  process.env.HOME = home;
+  process.env.TZ = "Asia/Shanghai";
+  try {
+    // Freeze the instant so the file name and the stamp cannot disagree across midnight.
+    const now = new Date("2026-12-08T02:50:59.077Z");
+    logPi("maintenance pass scheduled", now);
+    logPi("index failed", now);
+
+    const day = "2026-12-08";
+    const body = readFileSync(join(home, ".memsearch", "logs", `pi-${day}.log`), "utf8");
+    const lines = body.trimEnd().split("\n");
+    assert.deepEqual(lines, [
+      "2026-12-08T10:50:59.077+08:00 maintenance pass scheduled",
+      "2026-12-08T10:50:59.077+08:00 index failed",
+    ]);
+    assert.equal(body.includes("Z "), false);
+  } finally {
+    if (previousTz === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTz;
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    rmSync(home, { recursive: true, force: true });
   }
 });
 
