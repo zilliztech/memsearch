@@ -34,7 +34,7 @@ def clean_provider_env(monkeypatch):
     monkeypatch.setenv("MINIMAX_API_KEY", "test-only-key")
 
 
-@pytest.mark.parametrize("model", ["", "MiniMax-M3", "MiniMax-M2.7", "custom-model"])
+@pytest.mark.parametrize("model", ["", "MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7", "custom-model"])
 def test_config_init_default_and_saved_model(monkeypatch, tmp_path, model):
     config_path = tmp_path / "config.toml"
     save_config({"llm": {"provider": "minimax", "model": model}}, config_path)
@@ -93,7 +93,7 @@ async def test_summary_serialized_request(monkeypatch, entrypoint, region, host,
     assert set(body) == {"model", "messages"}
 
 
-@pytest.mark.parametrize("model", ["", "MiniMax-M3", "MiniMax-M2.7", "custom-model"])
+@pytest.mark.parametrize("model", ["", "MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7", "custom-model"])
 def test_saved_summary_config_reaches_transport(monkeypatch, tmp_path, model):
     config_path = tmp_path / "config.toml"
     save_config({"plugins": {"codex": {"summarize": {"provider": "minimax", "model": model}}}}, config_path)
@@ -117,7 +117,7 @@ def test_saved_summary_config_reaches_transport(monkeypatch, tmp_path, model):
 
 
 @pytest.mark.parametrize("region", ["global", "cn"])
-@pytest.mark.parametrize("model", ["", "MiniMax-M3", "MiniMax-M2.7", "custom-model"])
+@pytest.mark.parametrize("model", ["", "MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7", "custom-model"])
 def test_maintenance_serialized_tool_history(monkeypatch, tmp_path, region, model):
     monkeypatch.setenv("MINIMAX_REGION", region)
     bodies = []
@@ -182,4 +182,4 @@ async def test_custom_endpoint_and_non_minimax_provider_are_preserved(monkeypatc
     assert [json.loads(request.content)["model"] for request in requests] == ["custom-model", "gpt-5-mini"]
     assert all(str(request.url) == "https://custom.example/v1/chat/completions" for request in requests)
     assert all(request.headers["authorization"] == "Bearer custom-key" for request in requests)
-    assert MINIMAX_LLM_MODELS == ("MiniMax-M3.1-Flash", "MiniMax-M3")
+    assert MINIMAX_LLM_MODELS == ("MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3")
