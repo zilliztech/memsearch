@@ -171,7 +171,7 @@ Fires on every user prompt before Claude processes it. This hook:
 
 1. **Extracts the prompt** from the hook input JSON.
 2. **Skips short prompts** (under 10 characters) — greetings and single words don't need memory hints.
-3. **Returns a lightweight capability hint.** Outputs "[memsearch] Recall available if needed" twice: as `systemMessage`, the visible one-liner in your terminal, and as `hookSpecificOutput.additionalContext`, which is what actually reaches Claude on `UserPromptSubmit` (`systemMessage` alone is shown to the user only). This keeps Claude aware of the memory system without performing a search or implying a match.
+3. **Returns a lightweight capability hint.** Outputs "[memsearch] Recall available if needed" twice: as `systemMessage`, the visible one-liner in your terminal, and as `hookSpecificOutput.additionalContext`, which is what actually reaches Claude on `UserPromptSubmit` (`systemMessage` alone is shown to the user only). This keeps Claude aware of the memory system without performing a search or implying a match. `MEMSEARCH_HINT=once` shows it only on the first eligible prompt of each session, and `MEMSEARCH_HINT=off` suppresses it; the default is `always`.
 
 The actual memory retrieval is handled by the **[memory-recall skill](#how-the-skill-works)**, which Claude invokes automatically when it judges the user's question needs historical context.
 
