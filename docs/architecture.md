@@ -330,7 +330,7 @@ model = ""
 
 [llm.providers.openai]                  # optional named providers for plugin summarization
 type = "openai"                         # openai/openai-compatible/anthropic/gemini
-model = "gpt-5-mini"
+model = "gpt-6-luna"
 base_url = ""
 api_key = "env:OPENAI_API_KEY"
 
