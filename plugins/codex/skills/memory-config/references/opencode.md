@@ -1,5 +1,10 @@
 # OpenCode platform reference
 
+If startup reports that MemSearch is unavailable in the helper's Python environment,
+set `MEMSEARCH_PYTHON` to the Python executable in the environment containing
+MemSearch and restart OpenCode. Custom `memsearch` shell wrappers may need this
+setting; `uv` on `PATH` also provides an automatic environment fallback.
+
 ## Plugin version & update
 
 OpenCode plugin latest published version comes from

@@ -164,6 +164,23 @@ test("finite helper exchanges native requests over stdin and completes", async t
   assert.deepEqual(JSON.parse(readFileSync(join(root, "reply.json"), "utf8")), { text: "- finite result" });
 });
 
+for (const code of ["python_unavailable", "unknown"]) {
+  test(`helper reports ${code} without exposing provider output`, async t => {
+    const root = mkdtempSync(join(tmpdir(), "memsearch-v2-python-error-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, "scripts"));
+    writeFileSync(join(root, "scripts/capture.py"), `import json,sys\nsys.stderr.write("PRIVATE_PROVIDER_DATA")\nprint(json.dumps({"type":"error","code":"${code}","message":"PRIVATE_PROVIDER_DATA"}),flush=True)\nsys.exit(1)\n`);
+    const execute = helperRunner({} as Plugin.Context, root, { root, projectID: "p" }, "unused", "test", ["unused"]);
+    const coordinator = new CaptureCoordinator(execute);
+    await coordinator.initialize();
+    assert.equal(coordinator.ready, false);
+    if (code === "python_unavailable") assert.match(coordinator.error, /MEMSEARCH_PYTHON/);
+    else assert.match(coordinator.error, /pending/);
+    assert.doesNotMatch(coordinator.error, /PRIVATE/);
+    await coordinator.close();
+  });
+}
+
 test("helper cancellation discards a late inference reply", async t => {
   const root = mkdtempSync(join(tmpdir(), "memsearch-v2-cancel-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

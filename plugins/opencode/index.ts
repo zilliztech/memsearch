@@ -32,7 +32,7 @@ export default Plugin.define({
     try {
       // Establish the first-install baseline before accepting prompts or recall.
       await capture.initialize();
-      if (!capture.ready) throw new Error("MemSearch could not establish its V2 capture baseline. Check host database/schema and CLI configuration before enabling the plugin.");
+      if (!capture.ready) throw new Error(capture.error);
       registrations.push(await registerSkills(ctx, pluginDir));
       registrations.push(await registerTools(ctx, scope, collection, command, capture, pluginDir, db));
       registrations.push(await ctx.session.hook("prompt", async input => {
