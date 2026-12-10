@@ -153,6 +153,23 @@ test("native deadline and cancellation reject late provider results", async () =
   finish({ text: "too late" });
 });
 
+test("the helper-provided timeout_ms bounds native generation instead of the built-in deadline", { timeout: 10_000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "memsearch-v2-timeout-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "scripts"));
+  writeFileSync(
+    join(root, "scripts/capture.py"),
+    'import json,sys\nprint(json.dumps({"type":"generate","prompt":"fixture","task":"summarize","model":"openai/example","timeout_ms":25}),flush=True)\nreply=json.loads(sys.stdin.readline())\nprint(json.dumps({"type":"done"}),flush=True)\n',
+  );
+  // A generation that never resolves must be cut off by the helper-provided
+  // budget (25ms), not by the built-in 30s summarize deadline.
+  const ctx = { generate: { text: () => new Promise(() => {}) } } as unknown as Plugin.Context;
+  const execute = helperRunner(ctx, root, { root, projectID: "p" }, "unused.db", "test", ["unused"]);
+  const started = Date.now();
+  await execute({ initialize: false, maintenance: false }, new AbortController().signal);
+  assert.ok(Date.now() - started < 9_000, `helper took ${Date.now() - started}ms; timeout_ms was ignored`);
+});
+
 test("finite helper exchanges native requests over stdin and completes", async t => {
   const root = mkdtempSync(join(tmpdir(), "memsearch-v2-helper-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

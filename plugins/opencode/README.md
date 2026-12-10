@@ -40,9 +40,11 @@ OpenCode allows three seconds for shutdown. Cleanup gives the active helper a sh
 
 Use the shared `plugins.opencode.summarize` settings. `enabled = false` stops new summaries. Native routing (`provider = ""` or `"native"`) uses stateless `ctx.generate.text`, without creating sessions, running tools, or inheriting the current conversation. Model precedence is task `model` → host-resolved `title` agent model → host default.
 
-The host default applies when the title agent resolves successfully without a model. A title-agent lookup failure produces a summary-unavailable note without invoking a different model.
+The host default applies when the title agent resolves successfully without a model. A title-agent lookup failure defers the summary for retry without invoking a different model.
 
-Named providers use `memsearch summarize --plugin opencode --agent-name OpenCode`, with shared provider/model/API endpoint/environment-key settings. Prompt precedence is custom `prompts.summarize` → packaged shared prompt → core fallback. Input and output are bounded. Native output must contain bullets; managed providers return nonempty plain text. Summarizer failures write a short unavailable note with the transcript anchor. Shutdown cancellation leaves work pending; neither path writes raw dialogue as a fallback.
+Named providers use `memsearch summarize --plugin opencode --agent-name OpenCode`, with shared provider/model/API endpoint/environment-key settings. Prompt precedence is custom `prompts.summarize` → packaged shared prompt → core fallback. Input and output are bounded. Native output must contain bullets; managed providers return nonempty plain text. A summarizer failure — timeout, empty output, provider error — is retryable: the turn stays pending, a later batch retries it, and from the third consecutive failure of the same turn summarization pauses five minutes before retrying. Each deferral appends one line to `.memsearch/summarize-deferred.log` (failure counts and a reason class only, never provider output). Shutdown cancellation likewise leaves work pending; neither path writes raw dialogue or a placeholder entry as a fallback.
+
+`[plugins.opencode.summarize] timeout_seconds` (default 30, bounded to 1–120) raises the per-summary budget for both provider and native routes; during provider overload, a higher value avoids avoidable deferrals. The helper still aborts the whole batch after 180 seconds.
 
 Configured collections override the derived per-project fallback through `--default-collection`; failures to derive a collection stop setup. Embedding configuration is preserved. Only when both global and project MemSearch config are absent, index/search use a per-command ONNX default; nothing writes shared config.
 

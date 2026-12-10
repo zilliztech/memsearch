@@ -174,7 +174,11 @@ export function helperRunner(ctx: Plugin.Context, pluginDir: string, scope: Scop
         if (request.type === "error" && request.code === "python_unavailable") pythonUnavailable = true;
         if (request.type !== "generate" || stopped) return;
         let response;
-        try { response = { text: await nativeText(ctx, request, signal, request.task === "summarize" ? 30_000 : 120_000) }; }
+        // The helper owns the configured summary budget and passes it per request;
+        // malformed or missing values keep the built-in defaults.
+        const timeoutMs = typeof request.timeout_ms === "number" && Number.isFinite(request.timeout_ms) && request.timeout_ms > 0
+          ? request.timeout_ms : request.task === "summarize" ? 30_000 : 120_000;
+        try { response = { text: await nativeText(ctx, request, signal, timeoutMs) }; }
         catch { response = signal.aborted ? { cancelled: true } : { error: "Native summary unavailable" }; }
         if (!stopped && !signal.aborted && !child.stdin.destroyed) child.stdin.write(JSON.stringify(response) + "\n");
       } catch { stop(); }

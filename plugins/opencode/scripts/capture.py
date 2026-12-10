@@ -13,6 +13,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
@@ -29,11 +30,17 @@ from opencode_turns import (
     session_row,
 )
 
-UNAVAILABLE = (
-    "- Memory summary unavailable: summarizer failed or returned no usable output; "
-    "transcript content was omitted. Use the transcript anchor for details."
-)
 MAX_SUMMARY = 16000
+DEFAULT_SUMMARIZE_TIMEOUT = 30
+# The host helper aborts the whole batch after 180s; a per-summary budget the
+# helper cannot outlive would only turn configuration into repeated aborts.
+MAX_SUMMARIZE_TIMEOUT = 120
+# A persistently failing turn pauses its session instead of retrying on every
+# batch, so an overloaded provider is not hammered during each capture.
+SUMMARIZE_COOLDOWN_FAILURES = 3
+SUMMARIZE_COOLDOWN_SECONDS = 300.0
+DEFERRAL_LOG_MAX_BYTES = 262144
+DEFERRAL_LOG_KEEP_LINES = 200
 
 
 def acquire_lock(path: Path) -> BinaryIO:
@@ -79,7 +86,14 @@ def cli_lock():
 
 
 class Cancelled(BaseException):
-    """Host shutdown is retryable, unlike a completed summarizer failure."""
+    """Host shutdown replays from durable pending state on the next activation."""
+
+
+class SummarizerUnavailable(Exception):
+    """A summarizer failure is retryable, so the turn stays pending unstaged.
+
+    Carries only a generic reason or the original exception class name; provider
+    output, prompts, and credentials are never serialized."""
 
 
 def emit(payload: dict) -> None:
@@ -87,8 +101,11 @@ def emit(payload: dict) -> None:
     sys.stdout.flush()
 
 
-def native_request(prompt: str, model: str = "", task: str = "summarize") -> str:
-    emit({"type": "generate", "prompt": prompt, "model": model, "task": task})
+def native_request(prompt: str, model: str = "", task: str = "summarize", timeout_ms: int | None = None) -> str:
+    payload = {"type": "generate", "prompt": prompt, "model": model, "task": task}
+    if timeout_ms is not None:
+        payload["timeout_ms"] = timeout_ms
+    emit(payload)
     line = sys.stdin.readline()
     if not line:
         raise Cancelled()
@@ -109,10 +126,19 @@ def maintenance_module():
 
 
 def summarize(turn, cfg, command, root: str, native=native_request) -> str:
-    """Retain shared routing and output validation; never return raw dialogue."""
+    """Retain shared routing and output validation; never return raw dialogue.
+
+    Failures raise SummarizerUnavailable so the turn stays pending and a later
+    batch retries it, instead of staging a permanent placeholder entry.
+    """
     try:
         settings = cfg.plugins.opencode.summarize
         text = turn.render()
+        try:
+            configured = int(settings.timeout_seconds)
+        except (TypeError, ValueError):
+            configured = DEFAULT_SUMMARIZE_TIMEOUT
+        timeout = min(max(configured, 1), MAX_SUMMARIZE_TIMEOUT)
         provider = (settings.provider or "native").strip()
         if provider and provider != "native":
             result = subprocess.run(
@@ -122,7 +148,7 @@ def summarize(turn, cfg, command, root: str, native=native_request) -> str:
                 text=True,
                 encoding="utf-8",
                 errors="strict",
-                timeout=30,
+                timeout=timeout,
                 cwd=root,
                 env={**os.environ, "MEMSEARCH_NO_WATCH": "1"},
                 check=False,
@@ -144,12 +170,17 @@ def summarize(turn, cfg, command, root: str, native=native_request) -> str:
             else:
                 prompt = _load_plugin_summarize_prompt(cfg, "OpenCode")
             prompt = prompt.replace("{{AGENT_NAME}}", "OpenCode")
-            output = native(f"{prompt}\n\nTranscript:\n{text}", settings.model.strip(), "summarize")
+            output = native(f"{prompt}\n\nTranscript:\n{text}", settings.model.strip(), "summarize", timeout * 1000)
             output = "\n".join(line for line in output.splitlines() if line.strip().startswith("- "))
         output = output.strip()
-        return output if output and len(output) <= MAX_SUMMARY else UNAVAILABLE
-    except Exception:
-        return UNAVAILABLE
+        if not output or len(output) > MAX_SUMMARY:
+            raise SummarizerUnavailable("no usable summary output")
+        return output
+    except SummarizerUnavailable:
+        raise
+    except Exception as exc:
+        # Do not serialize provider errors, credentials, prompts, or subprocess output.
+        raise SummarizerUnavailable(type(exc).__name__) from exc
 
 
 class CaptureStore:
@@ -172,12 +203,69 @@ class CaptureStore:
                 source TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
                 end_seq INTEGER NOT NULL, fingerprint TEXT NOT NULL,
                 journal TEXT, offset INTEGER, prefix_hash TEXT, entry BLOB,
+                fail_count INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0,
                 PRIMARY KEY(source, session_id, turn_id));
         """)
+        self._migrate_pending_columns()
 
     def close(self):
         self.db.close()
         self.lock.close()
+
+    def _migrate_pending_columns(self):
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(v2_pending)")}
+        for name, decl in (
+            ("fail_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("next_attempt", "REAL NOT NULL DEFAULT 0"),
+        ):
+            if name in columns:
+                continue
+            try:
+                self.db.execute(f"ALTER TABLE v2_pending ADD COLUMN {name} {decl}")
+            except sqlite3.OperationalError as exc:
+                # A concurrent helper may have added the same column first.
+                if "duplicate column" not in str(exc).lower():
+                    raise
+        self.db.commit()
+
+    def summarize_due(self, row) -> bool:
+        """Deferred turns retry on the next batch until their cooldown engages."""
+        return time.time() >= (row["next_attempt"] or 0.0)
+
+    def defer_summarization(self, source, turn, reason: str):
+        """Record a retryable failure; the cursor stays behind the turn.
+
+        The first failures retry on the next batch; from the third consecutive
+        failure on, the turn pauses for SUMMARIZE_COOLDOWN_SECONDS.
+        """
+        row = self.pending(source, turn)
+        failures = ((row["fail_count"] if row else 0) or 0) + 1
+        cooldown = SUMMARIZE_COOLDOWN_SECONDS if failures >= SUMMARIZE_COOLDOWN_FAILURES else 0.0
+        self.db.execute(
+            "UPDATE v2_pending SET fail_count=?,next_attempt=? WHERE source=? AND session_id=? AND turn_id=?",
+            (failures, time.time() + cooldown, source, turn.session_id, turn.turn_id),
+        )
+        self.db.commit()
+        self.log_deferral(turn, failures, reason)
+
+    def log_deferral(self, turn, failures: int, reason: str):
+        """One local line per failed attempt: counts and a reason class only.
+
+        Provider output, prompts, and credentials are never logged.
+        """
+        log = self.root / ".memsearch/summarize-deferred.log"
+        try:
+            if log.exists() and log.stat().st_size > DEFERRAL_LOG_MAX_BYTES:
+                lines = log.read_text(encoding="utf-8", errors="replace").splitlines()[-DEFERRAL_LOG_KEEP_LINES:]
+                log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            stamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+            with log.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    f"{stamp} deferred session={turn.session_id} turn={turn.turn_id} "
+                    f"attempt={failures} reason={reason}\n"
+                )
+        except OSError:
+            pass  # Visibility must never break capture.
 
     def cursor(self, source, session_id):
         row = self.db.execute(
@@ -323,6 +411,7 @@ def capture_batch(conn, store, scope, db_path, summarizer, *, enabled=True, init
     store.db.execute("INSERT OR IGNORE INTO v2_sources(source) VALUES(?)", (source,))
     store.db.commit()
     captured = 0
+    deferred = 0
     for session_id in session_ids(conn, scope):
         row = session_row(conn, session_id, scope)
         cursor = store.cursor(source, session_id)
@@ -367,7 +456,16 @@ def capture_batch(conn, store, scope, db_path, summarizer, *, enabled=True, init
                 break
             pending = store.prepare(source, turn)
             if pending["entry"] is None:
-                summary = summarizer(turn)
+                if not store.summarize_due(pending):
+                    # Cooling down after earlier failures; later turns keep
+                    # their journal order behind this one.
+                    break
+                try:
+                    summary = summarizer(turn)
+                except SummarizerUnavailable as exc:
+                    store.defer_summarization(source, turn, str(exc))
+                    deferred += 1
+                    break
                 store.stage_entry(source, turn, summary, db_path)
                 pending = store.pending(source, turn)
             # Inference can outlive a session move or a projection update.
@@ -380,6 +478,8 @@ def capture_batch(conn, store, scope, db_path, summarizer, *, enabled=True, init
             store.append_prepared(pending)
             store.commit(source, turn)
             captured += 1
+    if deferred:
+        emit({"type": "summarize_deferred", "turns": deferred})
     return source, captured
 
 
