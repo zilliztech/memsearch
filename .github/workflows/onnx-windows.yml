@@ -1,0 +1,38 @@
+name: ONNX Windows inputs
+
+on:
+  pull_request:
+    paths:
+      - 'src/memsearch/embeddings/onnx.py'
+      - 'tests/test_embeddings_onnx_inputs.py'
+      - '.github/workflows/onnx-windows.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/memsearch/embeddings/onnx.py'
+      - 'tests/test_embeddings_onnx_inputs.py'
+      - '.github/workflows/onnx-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  inputs:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.12'
+      - name: Check NumPy 1.x Windows integer defaults
+        run: >-
+          uv run --no-project --with-editable .
+          --with "numpy==1.26.4" --with "pyarrow<18"
+          --with pytest --with pytest-asyncio
+          python -m pytest tests/test_embeddings_onnx_inputs.py -q
+      - name: Check NumPy 2.x Windows integer defaults
+        run: >-
+          uv run --no-project --with-editable .
+          --with "numpy>=2,<3" --with pytest --with pytest-asyncio
+          python -m pytest tests/test_embeddings_onnx_inputs.py -q
