@@ -8,7 +8,18 @@ memory search. Default model is a pre-quantized int8 bge-m3 ONNX export.
 from __future__ import annotations
 
 import asyncio
+import os
 from functools import partial
+
+# Environment overrides for ONNX Runtime session options.  Useful on shared
+# servers where indexing must not saturate every core (the onnxruntime default).
+# An explicit ``[embedding]`` config value takes precedence over these.
+ENV_INTRA_OP_THREADS = "MEMSEARCH_EMBEDDING_INTRA_OP_THREADS"
+ENV_INTER_OP_THREADS = "MEMSEARCH_EMBEDDING_INTER_OP_THREADS"
+ENV_CPU_MEM_ARENA = "MEMSEARCH_EMBEDDING_CPU_MEM_ARENA"
+
+_BOOL_TRUE = {"1", "true", "yes", "on"}
+_BOOL_FALSE = {"0", "false", "no", "off"}
 
 
 class OnnxEmbedding:
@@ -26,6 +37,9 @@ class OnnxEmbedding:
         model: str = "gpahal/bge-m3-onnx-int8",
         *,
         batch_size: int = 0,
+        intra_op_threads: int = 0,
+        inter_op_threads: int = 0,
+        cpu_mem_arena: bool | None = None,
     ) -> None:
         try:
             import onnxruntime as ort
@@ -50,7 +64,24 @@ class OnnxEmbedding:
         self._tokenizer.enable_padding(pad_id=1, pad_token="<pad>")
         self._tokenizer.enable_truncation(max_length=8192)
 
-        self._session = ort.InferenceSession(model_path)
+        # Explicit config values win; env vars are the ops-friendly fallback;
+        # 0/None keeps the onnxruntime defaults (all cores, arena enabled).
+        if intra_op_threads <= 0:
+            intra_op_threads = self._env_int(ENV_INTRA_OP_THREADS)
+        if inter_op_threads <= 0:
+            inter_op_threads = self._env_int(ENV_INTER_OP_THREADS)
+        if cpu_mem_arena is None:
+            cpu_mem_arena = self._env_bool(ENV_CPU_MEM_ARENA)
+
+        self._session = ort.InferenceSession(
+            model_path,
+            sess_options=self._build_session_options(
+                ort,
+                intra_op_threads=intra_op_threads,
+                inter_op_threads=inter_op_threads,
+                cpu_mem_arena=cpu_mem_arena,
+            ),
+        )
         self._output_names = [o.name for o in self._session.get_outputs()]
         self._has_dense_vecs = "dense_vecs" in self._output_names
         # BERT-family exports (e.g. Xenova/all-MiniLM-L6-v2) declare a
@@ -64,6 +95,52 @@ class OnnxEmbedding:
         probe = self._encode(["hello"])
         self._dimension = len(probe[0])
         self._batch_size = batch_size if batch_size > 0 else self._DEFAULT_BATCH_SIZE
+
+    @staticmethod
+    def _env_int(var_name: str) -> int:
+        """Read a non-negative int from *var_name*; 0 when unset (ORT default)."""
+        raw = os.environ.get(var_name)
+        if raw is None or not raw.strip():
+            return 0
+        try:
+            value = int(raw.strip())
+        except ValueError:
+            raise ValueError(f"Environment variable {var_name!r} must be an integer, got {raw!r}") from None
+        if value < 0:
+            raise ValueError(f"Environment variable {var_name!r} must be >= 0, got {value}")
+        return value
+
+    @staticmethod
+    def _env_bool(var_name: str) -> bool | None:
+        """Read a boolean from *var_name*; None when unset (ORT default)."""
+        raw = os.environ.get(var_name)
+        if raw is None or not raw.strip():
+            return None
+        normalized = raw.strip().lower()
+        if normalized in _BOOL_TRUE:
+            return True
+        if normalized in _BOOL_FALSE:
+            return False
+        raise ValueError(f"Environment variable {var_name!r} must be a boolean (true/false), got {raw!r}")
+
+    @staticmethod
+    def _build_session_options(ort, *, intra_op_threads: int, inter_op_threads: int, cpu_mem_arena: bool | None):
+        """Build ORT SessionOptions; 0/None means keep the onnxruntime default.
+
+        By default onnxruntime spawns one thread per core and keeps the CPU
+        memory arena enabled, which can saturate a shared server during
+        indexing.  ``intra_op_threads``/``inter_op_threads`` cap the thread
+        pools and ``cpu_mem_arena=False`` trades speed for a smaller
+        footprint.
+        """
+        opts = ort.SessionOptions()
+        if intra_op_threads > 0:
+            opts.intra_op_num_threads = intra_op_threads
+        if inter_op_threads > 0:
+            opts.inter_op_num_threads = inter_op_threads
+        if cpu_mem_arena is not None:
+            opts.enable_cpu_mem_arena = cpu_mem_arena
+        return opts
 
     @staticmethod
     def _download_model_files(model, hf_hub_download, list_repo_files):
