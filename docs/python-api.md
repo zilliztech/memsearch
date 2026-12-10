@@ -29,6 +29,7 @@ MemSearch(
     embedding_batch_size=0,
     embedding_base_url=None,
     embedding_api_key=None,
+    embedder=None,
     milvus_uri="~/.memsearch/milvus.db",
     milvus_token=None,
     collection="memsearch_chunks",
@@ -48,6 +49,7 @@ MemSearch(
 | `embedding_batch_size` | `int` | `0` | Max texts per embedding API call (0 = provider default) |
 | `embedding_base_url` | `str \| None` | `None` | OpenAI-compatible API base URL. Overrides `OPENAI_BASE_URL` env var |
 | `embedding_api_key` | `str \| None` | `None` | API key for the embedding provider. Overrides `OPENAI_API_KEY` env var |
+| `embedder` | `EmbeddingProvider \| None` | `None` | Pre-built provider instance to use instead of constructing one from the `embedding_*` arguments. Useful for sharing one heavy provider (e.g. the ONNX model) across instances or plugging in a custom backend |
 | `milvus_uri` | `str` | `"~/.memsearch/milvus.db"` | Milvus connection URI — local `.db` path for Milvus Lite (Linux/macOS only), `http://host:port` for Milvus Server, or `https://*.zillizcloud.com` for Zilliz Cloud |
 | `milvus_token` | `str \| None` | `None` | Auth token for Milvus Server or Zilliz Cloud |
 | `collection` | `str` | `"memsearch_chunks"` | Milvus collection name. Use different names to isolate agents sharing the same backend |
@@ -58,6 +60,15 @@ MemSearch(
 
 `reranker_model` defaults to an empty string (disabled). Set a local
 cross-encoder model ID or `jev:jev-latest` for remote Jev reranking.
+
+#### Embedding provider sharing
+
+Providers built from the `embedding_*` arguments are cached at module level:
+instances created with the same `(embedding_provider, embedding_model,
+embedding_batch_size, embedding_base_url, embedding_api_key)` share one
+provider object, so a process serving several collections (e.g. one daemon
+for memos, wiki, and notes) loads the model once instead of once per
+collection. Pass an explicit `embedder=` instance when you need full control.
 
 ### Optional Jev reranking
 
