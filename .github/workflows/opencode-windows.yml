@@ -5,6 +5,8 @@ on:
     paths:
       - 'plugins/opencode/**'
       - 'tests/test_opencode_turns.py'
+      - 'tests/test_opencode_parts.py'
+      - 'tests/opencode_v2_fixtures.py'
       - '.github/workflows/opencode-windows.yml'
 
 permissions:
@@ -36,3 +38,6 @@ jobs:
         run: >-
           uv run python -m pytest -q tests/test_opencode_turns.py
           -k "two_capture_instances or append_survives or recall_queries_serialize or lock_released_on_process_exit"
+
+      - name: Check split conversation parts and pending capture recovery
+        run: uv run python -m pytest -q tests/test_opencode_parts.py tests/test_opencode_parse_transcript.py

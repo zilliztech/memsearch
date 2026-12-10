@@ -17,7 +17,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from opencode_turns import Scope, build_turns, get_db_path, open_source, project_root, session_ids, session_row
+from opencode_turns import (
+    CREATE_NO_WINDOW,
+    Scope,
+    build_turns,
+    get_db_path,
+    message_fingerprint,
+    open_source,
+    project_root,
+    session_ids,
+    session_row,
+)
 
 UNAVAILABLE = (
     "- Memory summary unavailable: summarizer failed or returned no usable output; "
@@ -116,6 +126,7 @@ def summarize(turn, cfg, command, root: str, native=native_request) -> str:
                 cwd=root,
                 env={**os.environ, "MEMSEARCH_NO_WATCH": "1"},
                 check=False,
+                creationflags=CREATE_NO_WINDOW,
             )
             output = result.stdout.strip() if result.returncode == 0 else ""
             bullets = [line for line in output.splitlines() if line.strip().startswith("- ")]
@@ -193,13 +204,27 @@ class CaptureStore:
         ).fetchone()
 
     def prepare(self, source, turn):
-        fingerprint = hashlib.sha256(json.dumps(turn.messages, sort_keys=True).encode()).hexdigest()
+        fingerprint = message_fingerprint(turn.messages)
         self.db.execute(
             "INSERT OR IGNORE INTO v2_pending(source,session_id,turn_id,end_seq,fingerprint) VALUES(?,?,?,?,?)",
             (source, turn.session_id, turn.turn_id, turn.end_seq, fingerprint),
         )
         self.db.commit()
         row = self.pending(source, turn)
+        if (
+            row["entry"] is None
+            and row["end_seq"] == turn.end_seq
+            and row["fingerprint"] != fingerprint
+            and row["fingerprint"] == turn.legacy_fingerprint
+        ):
+            # Upgrade only an unstaged checkpoint of the exact inline projection.
+            # Prepared journal bytes and real host-message changes stay protected.
+            self.db.execute(
+                "UPDATE v2_pending SET fingerprint=? WHERE source=? AND session_id=? AND turn_id=?",
+                (fingerprint, source, turn.session_id, turn.turn_id),
+            )
+            self.db.commit()
+            row = self.pending(source, turn)
         if row["fingerprint"] != fingerprint or row["end_seq"] != turn.end_seq:
             raise RuntimeError("Pending turn changed in OpenCode; capture stopped without modifying its journal.")
         return row
@@ -392,7 +417,9 @@ def main():
                 with contextlib.closing(open_source(db_path)) as conn:
                     session_row(conn, args.session_id, scope)
                 with cli_lock():
-                    return subprocess.run([*command, *query], timeout=110, check=False).returncode
+                    return subprocess.run(
+                        [*command, *query], timeout=110, check=False, creationflags=CREATE_NO_WINDOW
+                    ).returncode
         runner = maintenance_module()
         runner.ensure_memsearch_importable(Path(__file__).resolve())
         from memsearch.config import resolve_config
@@ -444,6 +471,7 @@ def main():
                         capture_output=True,
                         timeout=120,
                         check=False,
+                        creationflags=CREATE_NO_WINDOW,
                     )
                 if result.returncode != 0:
                     raise RuntimeError("Memory indexing failed; the journal is saved and indexing will retry.")
