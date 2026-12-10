@@ -6,6 +6,7 @@ Uses a stub session so no onnxruntime model download is needed.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from memsearch.embeddings.onnx import OnnxEmbedding
 
@@ -61,10 +62,21 @@ def test_token_type_ids_omitted_when_model_does_not_declare_it() -> None:
     assert set(session.last_feed) == {"input_ids", "attention_mask"}
 
 
-def test_input_ids_and_attention_mask_are_int64() -> None:
-    """ONNX models expect int64; platform default int is int32 on Windows."""
-    e, session = _make(needs_token_type_ids=False)
+@pytest.mark.parametrize("default_dtype", [None, np.int32, np.int64])
+@pytest.mark.parametrize("needs_token_type_ids", [False, True])
+def test_input_arrays_are_int64(monkeypatch, default_dtype, needs_token_type_ids) -> None:
+    """Cover native defaults and Windows NumPy 1.x's int32 default on every OS."""
+    if default_dtype is not None:
+        original_array = np.array
+
+        def platform_array(values, dtype=None, **kwargs):
+            return original_array(values, dtype=default_dtype if dtype is None else dtype, **kwargs)
+
+        monkeypatch.setattr(np, "array", platform_array)
+
+    e, session = _make(needs_token_type_ids=needs_token_type_ids)
     e._encode(["hello"])
     assert session.last_feed is not None
-    assert session.last_feed["input_ids"].dtype == np.int64
-    assert session.last_feed["attention_mask"].dtype == np.int64
+    for values in session.last_feed.values():
+        assert values.dtype == np.int64
+        assert values.shape == (1, 3)
