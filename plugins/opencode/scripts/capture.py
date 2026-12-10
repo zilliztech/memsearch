@@ -418,7 +418,15 @@ def main():
                     session_row(conn, args.session_id, scope)
                 with cli_lock():
                     return subprocess.run(
-                        [*command, *query], timeout=110, check=False, creationflags=CREATE_NO_WINDOW
+                        [*command, *query],
+                        timeout=110,
+                        check=False,
+                        creationflags=CREATE_NO_WINDOW,
+                        # Explicit handles survive CREATE_NO_WINDOW, including
+                        # the Windows virtual-environment Python launcher.
+                        stdin=subprocess.DEVNULL,
+                        stdout=sys.stdout,
+                        stderr=sys.stderr,
                     ).returncode
         runner = maintenance_module()
         runner.ensure_memsearch_importable(Path(__file__).resolve())
