@@ -237,7 +237,8 @@ def test_claude_session_start_reports_missing_python(
 def _run_session_start_with_memory(
     tmp_path: Path, journals: dict[str, str], *, plugin: str = "claude-code", symlinked: bool = False
 ) -> str:
-    script = Path("plugins") / plugin / "hooks" / "session-start.sh"
+    script_plugin = "claude-code" if plugin == "workbuddy" else plugin
+    script = Path("plugins") / script_plugin / "hooks" / "session-start.sh"
     home = tmp_path / "home"
     fake_bin = tmp_path / "bin"
     memory = tmp_path / ".memsearch" / "memory"
@@ -287,7 +288,7 @@ exit 0
     }
 
     result = subprocess.run(
-        ["bash", str(script)],
+        ["bash", str(script), *(["workbuddy"] if plugin == "workbuddy" else [])],
         input=json.dumps({"cwd": str(tmp_path)}),
         capture_output=True,
         text=True,
@@ -808,8 +809,9 @@ def test_session_start_recent_memory_selects_daily_journals() -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires symlinks")
-@pytest.mark.parametrize("plugin", ["claude-code", "codex"])
-def test_session_start_reads_symlinked_journal_directory(tmp_path: Path, plugin: str) -> None:
+@pytest.mark.parametrize("plugin", ["claude-code", "codex", "workbuddy"])
+@pytest.mark.parametrize("symlinked", [False, True], ids=["directory", "symlink"])
+def test_session_start_reads_journal_directory(tmp_path: Path, plugin: str, symlinked: bool) -> None:
     context = _run_session_start_with_memory(
         tmp_path,
         {
@@ -817,10 +819,10 @@ def test_session_start_reads_symlinked_journal_directory(tmp_path: Path, plugin:
             "2001-01-02.md": "## Session 09:00\n### 09:00\n- Second saved session\n",
         },
         plugin=plugin,
-        symlinked=True,
+        symlinked=symlinked,
     )
 
-    if plugin == "claude-code":
+    if plugin in {"claude-code", "workbuddy"}:
         assert "First saved session" in context
         assert "Second saved session" in context
         assert "Linked file outside the journal directory" not in context
