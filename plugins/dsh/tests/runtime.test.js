@@ -70,7 +70,9 @@ test('headless summary uses the explicitly quoted CLI and writes Unicode memory'
   assert.equal(summary, '- 会议决定：周五发布 😀')
   const memory = join(root, 'memory')
   writeCapture(memory, summary, 'runtime-session', 1, join(root, 'session.jsonl'))
-  const day = new Date().toISOString().slice(0, 10)
+  const now = new Date()
+  const pad = n => String(n).padStart(2, '0')
+  const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
   assert.match(readFileSync(join(memory, `${day}.md`), 'utf8'), /会议决定：周五发布 😀/)
 })
 

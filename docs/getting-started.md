@@ -230,7 +230,8 @@ async def agent_chat(user_input: str) -> str:
 
     # 2. Think — call LLM with memory context
     resp = llm.chat.completions.create(
-        model="gpt-5-mini",
+        model="gpt-6-luna",
+        reasoning_effort="none",
         messages=[
             {
                 "role": "system",
@@ -583,7 +584,7 @@ model = ""
 [llm.providers.openai]        # optional named providers for plugin summarization
 type = "openai"               # openai/openai-compatible/anthropic/gemini
 base_url = ""
-model = "gpt-5-mini"
+model = "gpt-6-luna"
 api_key = "env:OPENAI_API_KEY"
 
 [plugins.claude-code.summarize] # optional plugin-specific summarize routing

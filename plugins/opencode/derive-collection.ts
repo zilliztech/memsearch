@@ -6,7 +6,7 @@ import { posix } from "node:path";
 type CollectionCommandRunner = (
   file: string,
   args: string[],
-  options: { encoding: "utf-8"; timeout: number }
+  options: { encoding: "utf-8"; timeout: number; windowsHide: boolean }
 ) => string;
 
 const runCollectionCommand: CollectionCommandRunner = (file, args, options) =>
@@ -21,6 +21,7 @@ export function deriveCollectionNameFromScript(
     return run("bash", [script, projectDir], {
       encoding: "utf-8",
       timeout: 5000,
+      windowsHide: true,
     }).trim();
   } catch {
     if (process.platform === "win32") {

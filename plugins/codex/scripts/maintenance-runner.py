@@ -12,6 +12,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -167,10 +168,10 @@ def extract_task_json_output(output: str) -> str:
 def _reexec(argv: list[str], env: dict[str, str]) -> None:
     """Windows exec launches a child; wait and propagate its actual exit status."""
     if os.name == "nt":
-        # Suppress console allocation and keep output connected to the host.
+        # Suppress console allocation and keep the standard handles connected to the host.
         # GUI hosts may provide no usable stdout/stderr handles.
         streams = {}
-        for name, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
+        for name, stream in (("stdin", sys.stdin), ("stdout", sys.stdout), ("stderr", sys.stderr)):
             try:
                 stream.fileno()
             except (AttributeError, OSError, ValueError):
@@ -182,11 +183,19 @@ def _reexec(argv: list[str], env: dict[str, str]) -> None:
                 env=env,
                 check=False,
                 creationflags=_CREATE_NO_WINDOW,
-                stdin=subprocess.DEVNULL,
                 **streams,
             ).returncode
         )
     os.execvpe(argv[0], argv, env)
+
+
+class MemSearchPythonError(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(
+            "MemSearch is unavailable in the helper's Python environment. "
+            "Set MEMSEARCH_PYTHON to the Python executable in the environment containing MemSearch, "
+            "or install uv to enable the automatic fallback."
+        )
 
 
 def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
@@ -218,25 +227,42 @@ def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
         pass
 
     if os.environ.get("MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP") == "1":
-        return
+        raise MemSearchPythonError
+
+    env = {**os.environ, "MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP": "1"}
+    override = os.environ.get("MEMSEARCH_PYTHON", "").strip()
+    if override:
+        try:
+            # Match the existing DSH setting: executable path, command line or JSON argv.
+            command = (
+                json.loads(override)
+                if override.startswith("[")
+                else ([override] if Path(override).is_file() else split_command_line(override))
+            )
+            if not isinstance(command, list) or not command or not all(isinstance(arg, str) and arg for arg in command):
+                raise ValueError("Invalid Python command")
+            _reexec([*command, str(entrypoint), *sys.argv[1:]], env)
+        except (OSError, ValueError):
+            raise MemSearchPythonError from None
 
     memsearch_bin = shutil.which("memsearch")
     if memsearch_bin:
-        with contextlib.suppress(OSError, UnicodeDecodeError):
-            first_line = Path(memsearch_bin).read_text(encoding="utf-8", errors="ignore").splitlines()[0]
+        with contextlib.suppress(OSError, UnicodeDecodeError, ValueError):
+            with Path(memsearch_bin).open(encoding="utf-8", errors="ignore") as launcher:
+                first_line = launcher.readline()
             if first_line.startswith("#!"):
-                python_bin = first_line[2:].strip().split()[0]
-                if python_bin:
-                    _reexec(
-                        [python_bin, str(entrypoint), *sys.argv[1:]],
-                        {**os.environ, "MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP": "1"},
-                    )
+                words = split_command_line(first_line[2:].strip())
+                if words and Path(words[0]).name == "env":
+                    words = words[1:]
+                    if words[:1] == ["-S"]:
+                        words = words[1:]
+                if words and re.fullmatch(r"(?:python|pypy)(?:\d+(?:\.\d+)*)?(?:\.exe)?", Path(words[0]).name):
+                    _reexec([*words, str(entrypoint), *sys.argv[1:]], env)
 
     uv = shutil.which("uv")
     if not uv:
-        return
+        raise MemSearchPythonError
 
-    env = {**os.environ, "MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP": "1"}
     _reexec(
         [
             uv,

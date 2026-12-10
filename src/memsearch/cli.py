@@ -11,6 +11,7 @@ from pathlib import Path
 import click
 
 from .chunker import _HEADING_RE
+from .compact import DEFAULT_OPENAI_MODEL
 from .config import (
     GLOBAL_CONFIG_PATH,
     PROJECT_CONFIG_PATH,
@@ -1275,7 +1276,7 @@ def config_init(project: bool) -> None:
     click.echo("\n── LLM (for memsearch compact) ──")
     click.echo("  Plugin summarization uses plugins.<platform>.summarize.model.")
     _llm_defaults = {
-        "openai": "gpt-5-mini",
+        "openai": DEFAULT_OPENAI_MODEL,
         "anthropic": "claude-sonnet-5-5",
         "gemini": "gemini-3-flash-preview",
     }

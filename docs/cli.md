@@ -276,7 +276,7 @@ model = ""
 [llm.providers.openai]
 type = "openai"
 base_url = ""
-model = "gpt-5-mini"
+model = "gpt-6-luna"
 api_key = "env:OPENAI_API_KEY"
 
 [plugins.claude-code.summarize]
@@ -616,7 +616,7 @@ Use an LLM to compress all indexed chunks (or a subset) into a condensed markdow
 
 | Provider | Default Model |
 |----------|--------------|
-| `openai` | `gpt-5-mini` |
+| `openai` | `gpt-6-luna` |
 | `anthropic` | `claude-sonnet-5-5` |
 | `gemini` | `gemini-3-flash-preview` |
 

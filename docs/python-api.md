@@ -223,7 +223,7 @@ Use an LLM to compress indexed chunks into a summary. The summary is appended to
 
 | Provider | Default Model |
 |----------|--------------|
-| `openai` | `gpt-5-mini` |
+| `openai` | `gpt-6-luna` |
 | `anthropic` | `claude-sonnet-5-5` |
 | `gemini` | `gemini-3-flash-preview` |
 
@@ -313,7 +313,8 @@ A complete agent loop: seed knowledge, index it, then recall it during conversat
 
         # 2. Think — call LLM with memory context
         resp = llm.chat.completions.create(
-            model="gpt-5-mini",
+            model="gpt-6-luna",
+            reasoning_effort="none",
             messages=[
                 {"role": "system", "content": f"You have these memories:\n{context}"},
                 {"role": "user", "content": user_input},

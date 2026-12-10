@@ -332,7 +332,7 @@ model = ""
 [llm.providers.openai]                  # optional named providers for plugin summarization
 type = "openai"                         # openai/openai-compatible/anthropic/gemini
 base_url = ""
-model = "gpt-5-mini"
+model = "gpt-6-luna"
 api_key = "env:OPENAI_API_KEY"
 
 [plugins.claude-code.summarize]        # optional plugin summarize routing

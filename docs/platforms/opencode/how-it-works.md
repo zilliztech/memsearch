@@ -6,6 +6,8 @@ The plugin combines host execution events with a read-only SQLite projection rea
 
 The reader uses `session_v2` and `session_message`, ordered by the per-session `seq` column. It requires completed assistant messages, settled tools, and a terminal boundary. A streamed response alone does not qualify. Persisted failed/interrupted runs advance without a summary; host shutdown without an idle boundary remains pending for resumption.
 
+Assistant content is read from the message and, when present, its ordered `session_part` rows in one database snapshot. This follows the host's reconstruction order and supports mixed historical records. Capture and transcript recall share this reader; the database structure determines the read path.
+
 A following user message alone does not qualify a live turn; retrying, unfinished, or failed final responses cannot become successful summaries.
 
 Capture, requesting-session checks and L3 use the canonical physical checkout root (or exact non-Git directory) plus workspace. Host project IDs may change and are diagnostic metadata, not ownership or durable cursor keys. Git subdirectories and symlink aliases resolve to their checkout; nested repositories, separate worktrees and unrelated same-name directories stay separate. Session metadata is filtered before selecting message content, and location-switch boundaries exclude prior-location payloads from the query. Subagents and copied fork history are excluded from capture. Synthetic, compaction, reasoning and raw tool content are omitted.
@@ -13,6 +15,8 @@ Capture, requesting-session checks and L3 use the canonical physical checkout ro
 ## Durable capture
 
 The helper stores a pending turn before inference. Once summarized, it durably stores the intended append and its file offset/hash, appends and fsyncs the Markdown, commits the sequence cursor, and indexes. It can complete its own partial append or recognize a finished append after a checkpoint failure. Conflicting journal edits stop automatic repair. A failed index remains dirty for retry without appending the summary again.
+
+An unfinished checkpoint from the inline-only reader can resume with reconstructed assistant content when its original message fingerprint and turn boundary still match. Already prepared journal entries retain their existing recovery checks.
 
 Capture state lives in `.memsearch/opencode-turns.db`. Markdown is the source of truth, with `<!-- session:... turn:... db:... -->` anchors linking summaries to original conversations. On first activation, existing settled history is baselined atomically; incomplete turns remain eligible. Setup establishes the baseline without inference, then registers tools, Skills and hooks before subscribing to execution events. Subsequent recovery scans replay missed work, including events that arrived during setup.
 
