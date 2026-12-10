@@ -8,7 +8,6 @@ Priority chain (lowest to highest):
 from __future__ import annotations
 
 import os
-import re
 import sys
 import warnings
 
@@ -68,9 +67,9 @@ class MilvusConfig:
 @dataclass
 class EmbeddingConfig:
     provider: str = "openai"
-    base_url: str = ""  # OpenAI-compatible endpoint URL
     model: str = ""
     batch_size: int = 0  # 0 = use provider default
+    base_url: str = ""  # OpenAI-compatible endpoint URL
     api_key: str = ""  # API key (supports "env:VAR_NAME" syntax)
 
 
@@ -120,8 +119,8 @@ class LLMConfig:
     """
 
     provider: str = ""  # empty = compact defaults to openai; "openai"/"anthropic"/"gemini" for explicit
-    base_url: str = ""  # OpenAI-compatible endpoint URL
     model: str = ""
+    base_url: str = ""  # OpenAI-compatible endpoint URL
     api_key: str = ""  # API key (supports "env:VAR_NAME" syntax)
     providers: dict[str, LLMProviderConfig] = field(default_factory=dict)
 
@@ -131,8 +130,8 @@ class LLMProviderConfig:
     """Named LLM provider settings for plugin summarization routing."""
 
     type: str = ""
-    base_url: str = ""
     model: str = ""
+    base_url: str = ""
     api_key: str = ""  # supports "env:VAR_NAME" syntax
 
 
@@ -458,43 +457,7 @@ def _dict_to_llm_config(section_data: dict[str, Any]) -> LLMConfig:
 
 
 class ConfigParseError(ValueError):
-    """Raised when a TOML config file cannot be parsed.
-
-    Carries a message that names the offending file (and duplicate table
-    declarations when present) so the CLI can report a fixable error instead
-    of a raw ``tomllib`` traceback.
-    """
-
-
-# A TOML table header, e.g. ``[plugins.pi.summarize]`` or ``[[array.of.tables]]``.
-_TABLE_HEADER_RE = re.compile(r"^\s*(\[\[?)\s*([^\[\]]+?)\s*(\]\]?)\s*(?:#.*)?$")
-
-
-def _duplicate_table_hint(text: str) -> str:
-    """List repeated ``[table]`` declarations with both line numbers.
-
-    Duplicate tables are by far the most common hand-editing mistake; naming
-    every collision saves the user from counting lines themselves. Arrays of
-    tables (``[[name]]``) may legally repeat, so they are ignored.
-    """
-    seen: dict[str, int] = {}
-    duplicates: list[str] = []
-    for lineno, raw in enumerate(text.splitlines(), start=1):
-        match = _TABLE_HEADER_RE.match(raw)
-        if not match:
-            continue
-        is_array_header = match.group(1) == "[[" or match.group(3) == "]]"
-        if is_array_header:
-            continue
-        header = match.group(2)
-        first = seen.get(header)
-        if first is None:
-            seen[header] = lineno
-        else:
-            duplicates.append(f"  [{header}] declared at lines {first} and {lineno}")
-    if not duplicates:
-        return ""
-    return "\nEach TOML table may only be declared once; merge the duplicate sections:\n" + "\n".join(duplicates)
+    """A malformed TOML config, with its path and the parser's error details."""
 
 
 def load_config_file(path: Path | str) -> dict[str, Any]:
@@ -510,7 +473,7 @@ def load_config_file(path: Path | str) -> dict[str, Any]:
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigParseError(f"Cannot parse {p}: {exc}{_duplicate_table_hint(text)}") from exc
+        raise ConfigParseError(f"Cannot parse {p}: {exc}") from exc
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

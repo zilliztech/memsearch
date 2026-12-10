@@ -1016,7 +1016,7 @@ _WIZARD_PLATFORMS: tuple[tuple[str, str, str], ...] = (
     ("pi", "pi", "Pi"),
 )
 
-# Only these platforms run memory-to-skill distillation today.
+# Platforms offered memory-to-skill configuration by this wizard.
 _MEMORY_TO_SKILL_PLATFORMS = frozenset({"antigravity", "pi"})
 
 # Antigravity's native summarizer/maintenance default model.
@@ -1324,6 +1324,11 @@ def config_init(project: bool) -> None:
     )
     if click.confirm("  Configure advanced maintenance?", default=maintenance_configured):
         for key, attr, label in _WIZARD_PLATFORMS:
+            if not click.confirm(
+                f"  Configure {label} maintenance?",
+                default=_maintenance_configured(_existing_platform_section(existing, key)),
+            ):
+                continue
             platform_cfg = getattr(current.plugins, attr)
             task_results: dict[str, dict] = {}
             for task_name, task_label in (
@@ -1391,7 +1396,7 @@ def config_set(key: str, value: str, project: bool) -> None:
         target = PROJECT_CONFIG_PATH if project else GLOBAL_CONFIG_PATH
         click.echo(f"Set {key} = {value} in {target}")
     except ConfigParseError:
-        # Reported centrally by _MemSearchGroup with the file and duplicate hints.
+        # Reported centrally by _MemSearchGroup with the file and parser details.
         raise
     except (KeyError, ValueError) as e:
         click.echo(f"Error: {e}", err=True)

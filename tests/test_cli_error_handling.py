@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import tomllib
 from click.testing import CliRunner
 from pymilvus.exceptions import MilvusException
 
@@ -127,8 +126,8 @@ def test_load_config_file_reports_annotation_helpfully(tmp_path: Path) -> None:
     message = str(excinfo.value)
     assert str(broken) in message
     assert "Cannot declare" in message
-    assert "[plugins.pi.summarize] declared at lines 1 and 3" in message
-    assert isinstance(excinfo.value.__cause__, tomllib.TOMLDecodeError)
+    assert "line 3" in message
+    assert isinstance(excinfo.value.__cause__, config_module.tomllib.TOMLDecodeError)
 
 
 def test_config_init_reports_broken_config_without_traceback(tmp_path: Path, monkeypatch) -> None:
@@ -141,7 +140,7 @@ def test_config_init_reports_broken_config_without_traceback(tmp_path: Path, mon
 
     assert result.exit_code == 1
     assert "Configuration error:" in result.stderr
-    assert "[llm] declared at lines 1 and 3" in result.stderr
+    assert "Cannot declare ('llm',) twice" in result.stderr
     assert "Traceback" not in result.output
     assert "Traceback" not in (result.stderr or "")
     # Nothing is written over a config the wizard could not read.
@@ -159,6 +158,6 @@ def test_config_set_reports_broken_config_without_traceback(tmp_path: Path, monk
 
     assert result.exit_code == 1
     assert "Configuration error:" in result.stderr
-    assert "[milvus] declared at lines 1 and 3" in result.stderr
+    assert "Cannot declare ('milvus',) twice" in result.stderr
     assert "Traceback" not in result.output
     assert target.read_text().startswith("[milvus]\nuri = 'a'")

@@ -335,7 +335,9 @@ def test_global_wizard_disabled_maintenance_task_skips_details(tmp_path: Path, m
     _confirms, prompts = _install_wizard_responder(
         monkeypatch,
         confirm=lambda label, default: (
-            "Configure advanced maintenance" in label or "Pi project review enabled" in label
+            "Configure advanced maintenance" in label
+            or "Configure Pi maintenance" in label
+            or "Pi project review enabled" in label
         ),
     )
 

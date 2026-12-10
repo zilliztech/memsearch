@@ -63,10 +63,9 @@ Higher-priority sources override lower-priority ones. Platform integrations use
 
 Launch an interactive wizard and write a TOML config file. Global mode walks
 through all configuration sections. Plugin routing and maintenance are
-**opt-in**: every platform gets a cheap yes/no gate, and only the platforms you
-explicitly configure are written back, so a single-plugin setup never has to
-answer prompts for the other platforms. Skipped sections keep whatever the
-existing config file already holds. Project mode writes only allowlisted local
+**opt-in**: choose which platforms to configure, then answer detailed questions
+for those platforms. Skipped sections keep their existing settings.
+Project mode writes only allowlisted local
 indexing keys to `.memsearch.toml`. Newly generated files explicitly enable
 `.gitignore` discovery with `indexing.ignore_files = [".gitignore"]`; upgrades
 never rewrite existing config files.
@@ -119,9 +118,12 @@ Writing to: /home/user/.memsearch/config.toml
   Disabled by default. Configure provider/model if you enable these tasks.
   Disabled tasks skip their remaining settings and keep any existing values.
   Configure advanced maintenance? [y/N]: y
-  Claude Code project review enabled [y/N]:
-  Claude Code user profile enabled [y/N]:
-  ...
+  Configure Claude Code maintenance? [y/N]:
+  Configure Codex maintenance? [y/N]:
+  Configure OpenCode maintenance? [y/N]:
+  Configure OpenClaw maintenance? [y/N]:
+  Configure Antigravity maintenance? [y/N]:
+  Configure Pi maintenance? [y/N]: y
   Pi project review enabled [y/N]: y
   Pi project review provider [native]:
   Pi project review model []:
@@ -129,7 +131,6 @@ Writing to: /home/user/.memsearch/config.toml
   Pi project review input dir [.memsearch/memory]:
   Pi project review output file [.memsearch/PROJECT.md]:
   Pi user profile enabled [y/N]:
-  Antigravity memory to skill enabled [y/N]:
   Pi memory to skill enabled [y/N]:
 
 -- Prompts --
@@ -141,20 +142,19 @@ Writing to: /home/user/.memsearch/config.toml
 Config saved to /home/user/.memsearch/config.toml
 ```
 
-Platform gates default to `y` when the config file already has settings for
-that platform, and maintenance defaults to `y` when any maintenance task is
-already enabled; answering `N` leaves those sections untouched. Within an
-opted-in platform, `N` for automatic summaries or for an individual maintenance
-task skips its provider, model, interval, and path prompts.
+Summary configuration defaults to `y` for platforms with existing summary
+settings. Maintenance configuration defaults to `y` when a task is enabled,
+both for the overall section and for each platform. Answering `N` to a
+configuration question preserves that section. Within a selected platform,
+answering `N` to an **enabled** question disables the task, skips its remaining
+prompts, and preserves its provider, model, interval, and paths.
 
-If an existing config file is not valid TOML, every command reports it instead
-of crashing, naming the file and any table declared twice:
+If a config file contains invalid TOML, commands that read it report the file
+and the parser's error details:
 
 ```bash
 $ memsearch config init
 Configuration error: Cannot parse /home/user/.memsearch/config.toml: Cannot declare ('plugins', 'pi', 'summarize') twice (at line 88, column 22)
-Each TOML table may only be declared once; merge the duplicate sections:
-  [plugins.pi.summarize] declared at lines 84 and 88
 ```
 
 Nothing is written until the file parses again.
