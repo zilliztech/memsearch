@@ -32,6 +32,7 @@ _INT_FIELDS = {
     "max_chunk_size",
     "overlap_lines",
     "debounce_ms",
+    "auto_compact_after",
     "batch_size",
     "min_interval_hours",
     "min_occurrences",
@@ -48,6 +49,7 @@ _LIST_FIELDS = {"paths", "ignore_files", "exclude"}
 # to low-risk local indexing knobs.
 _PROJECT_CONFIG_ALLOWED_PATHS = {
     ("milvus", "collection"),
+    ("milvus", "auto_compact_after"),
     ("embedding", "batch_size"),
     ("chunking", "max_chunk_size"),
     ("chunking", "overlap_lines"),
@@ -62,6 +64,10 @@ class MilvusConfig:
     uri: str = "~/.memsearch/milvus.db"
     token: str = ""
     collection: str = "memsearch_chunks"
+    # Run storage reclamation after this many deleted rows (0 disables).
+    # Milvus Lite has no compaction, so deleted rows otherwise keep occupying
+    # space in the .db file until 'memsearch vacuum' runs.
+    auto_compact_after: int = 10000
 
 
 @dataclass
