@@ -143,7 +143,7 @@ export function helperRunner(ctx: Plugin.Context, pluginDir: string, scope: Scop
       "--collection", collection, "--command", JSON.stringify(command),
       ...(embeddingArgs(scope.root).length ? ["--default-onnx"] : []),
       ...(batch.initialize ? ["--initialize"] : []), ...(batch.maintenance ? ["--maintenance"] : []),
-    ], { cwd: scope.root, stdio: ["pipe", "pipe", "pipe"], env: { ...pythonEnv(), MEMSEARCH_NO_WATCH: "1", MEMSEARCH_DIR: join(scope.root, ".memsearch") } });
+    ], { cwd: scope.root, stdio: ["pipe", "pipe", "pipe"], env: { ...pythonEnv(), MEMSEARCH_NO_WATCH: "1", MEMSEARCH_DIR: join(scope.root, ".memsearch") }, windowsHide: true });
     let stopped = false;
     let done = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
