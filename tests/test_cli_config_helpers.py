@@ -10,6 +10,24 @@ from memsearch.cli import cli
 from memsearch.config import MemSearchConfig, load_config_file, save_config
 
 
+def _install_wizard_responder(monkeypatch, *, confirm=None, prompt=None):
+    """Answer wizard prompts without a TTY and record what was asked."""
+    confirms: list[tuple[str, bool]] = []
+    prompts: list[str] = []
+
+    def fake_confirm(label, default=False, **_kwargs):
+        confirms.append((label, default))
+        return default if confirm is None else confirm(label, default)
+
+    def fake_prompt(label, default="", **kwargs):
+        prompts.append(label)
+        return default if prompt is None else prompt(label, default, **kwargs)
+
+    monkeypatch.setattr(cli_module.click, "confirm", fake_confirm)
+    monkeypatch.setattr(cli_module.click, "prompt", fake_prompt)
+    return confirms, prompts
+
+
 def test_build_cli_overrides_maps_only_non_none_values() -> None:
     overrides = cli_module._build_cli_overrides(
         provider="google",
@@ -221,14 +239,14 @@ def test_global_wizard_routes_antigravity_and_all_maintenance_tasks(tmp_path, mo
     target = tmp_path / "private.toml"
     monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
     monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
-    monkeypatch.setattr(
-        cli_module.click, "confirm", lambda label, default=False: True if "Antigravity" in label else default
-    )
-    monkeypatch.setattr(
-        cli_module.click, "prompt", lambda label, default="", **kw: 2 if "min occurrences" in label else default
+    confirms, _prompts = _install_wizard_responder(
+        monkeypatch,
+        confirm=lambda label, default: "Antigravity" in label or "Configure advanced maintenance" in label,
+        prompt=lambda label, default, **kw: 2 if "min occurrences" in label else default,
     )
     result = CliRunner().invoke(cli, ["config", "init"])
     assert result.exit_code == 0, result.output
+    assert ("  Configure Antigravity summarize routing?", False) in confirms
     cfg = load_config_file(target)["plugins"]["antigravity"]
     for name in ("summarize", "project_review", "user_profile", "memory_to_skill"):
         assert cfg[name]["enabled"] and cfg[name]["provider"] == "native"
@@ -240,16 +258,161 @@ def test_antigravity_wizard_keeps_named_provider_model_fallback(tmp_path, monkey
     target = tmp_path / "private.toml"
     monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
     monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
-    monkeypatch.setattr(cli_module.click, "confirm", lambda label, default=False: default)
-    monkeypatch.setattr(
-        cli_module.click,
-        "prompt",
-        lambda label, default="", **kw: "team" if "Antigravity" in label and label.endswith("provider") else default,
+    _install_wizard_responder(
+        monkeypatch,
+        confirm=lambda label, default: "Antigravity" in label or "Configure advanced maintenance" in label,
+        prompt=lambda label, default, **kw: (
+            "team" if "Antigravity" in label and label.endswith("provider") else default
+        ),
     )
     result = CliRunner().invoke(cli, ["config", "init"])
     assert result.exit_code == 0, result.output
     for task in load_config_file(target)["plugins"]["antigravity"].values():
         assert task["provider"] == "team" and task["model"] == ""
+
+
+def test_global_wizard_pi_only_skips_unused_platforms(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "config.toml"
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+    confirms, prompts = _install_wizard_responder(
+        monkeypatch,
+        confirm=lambda label, default: "Pi" in label,
+    )
+
+    result = CliRunner().invoke(cli, ["config", "init"])
+
+    assert result.exit_code == 0, result.output
+    # Every platform gets a cheap opt-in gate that defaults to "no" for a fresh config...
+    assert ("  Configure Pi summarize routing?", False) in confirms
+    assert ("  Configure Claude Code summarize routing?", False) in confirms
+    # ...but only the opted-in platform asks for routing details.
+    detail_asked = [label for label, _default in confirms if "routing?" not in label] + prompts
+    unused = ("Claude Code", "Codex", "OpenCode", "OpenClaw", "Antigravity")
+    assert not [label for label in detail_asked if any(name in label for name in unused)]
+    plugin_data = load_config_file(target)["plugins"]
+    assert set(plugin_data) == {"pi"}
+    assert plugin_data["pi"]["summarize"] == {"enabled": True, "provider": "native", "model": ""}
+
+
+def test_global_wizard_disabled_summarize_skips_provider_and_model(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "config.toml"
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+    _confirms, prompts = _install_wizard_responder(
+        monkeypatch,
+        # Opt into Pi, then answer "no" to automatic summaries.
+        confirm=lambda label, default: "Pi summarize routing" in label,
+    )
+
+    result = CliRunner().invoke(cli, ["config", "init"])
+
+    assert result.exit_code == 0, result.output
+    assert not [label for label in prompts if label.startswith("  Pi summarize ")]
+    assert load_config_file(target)["plugins"]["pi"]["summarize"] == {"enabled": False}
+
+
+def test_global_wizard_maintenance_gate_skips_entire_section(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "config.toml"
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+    confirms, prompts = _install_wizard_responder(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["config", "init"])
+
+    assert result.exit_code == 0, result.output
+    assert ("  Configure advanced maintenance?", False) in confirms
+    asked = [label for label, _default in confirms] + prompts
+    maintenance = ("project review", "user profile", "memory to skill")
+    assert not [label for label in asked if any(name in label for name in maintenance)]
+    assert load_config_file(target).get("plugins", {}) == {}
+
+
+def test_global_wizard_disabled_maintenance_task_skips_details(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "config.toml"
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+    _confirms, prompts = _install_wizard_responder(
+        monkeypatch,
+        confirm=lambda label, default: (
+            "Configure advanced maintenance" in label
+            or "Configure Pi maintenance" in label
+            or "Pi project review enabled" in label
+        ),
+    )
+
+    result = CliRunner().invoke(cli, ["config", "init"])
+
+    assert result.exit_code == 0, result.output
+    plugin_data = load_config_file(target)["plugins"]
+    assert plugin_data["pi"]["project_review"]["enabled"] is True
+    assert plugin_data["pi"]["project_review"]["output_file"] == ".memsearch/PROJECT.md"
+    # Disabled tasks that were never enabled are not written as no-op tables.
+    assert "user_profile" not in plugin_data["pi"]
+    assert "memory_to_skill" not in plugin_data["pi"]
+    assert set(plugin_data) == {"pi"}
+    assert "  Pi project review provider" in prompts
+    assert "  Pi user profile provider" not in prompts
+    assert "  Codex project review provider" not in prompts
+    assert "summarize" not in plugin_data["pi"]
+
+
+def test_global_wizard_preserves_skipped_settings(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "config.toml"
+    codex_summarize = {"enabled": True, "provider": "team", "model": "notes-mini"}
+    pi_review = {
+        "enabled": True,
+        "provider": "openai",
+        "model": "mini",
+        "min_interval_hours": 6,
+        "input_dir": "in",
+        "output_file": ".memsearch/PROJECT.md",
+    }
+    save_config(
+        {"plugins": {"codex": {"summarize": codex_summarize}, "pi": {"project_review": pi_review}}},
+        target,
+    )
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+    # Answer "no" to every gate, leaving the configured sections untouched.
+    confirms, _prompts = _install_wizard_responder(monkeypatch, confirm=lambda _label, _default: False)
+
+    result = CliRunner().invoke(cli, ["config", "init"])
+
+    assert result.exit_code == 0, result.output
+    # Configured sections make their gate default to "yes" without forcing a rewrite.
+    assert ("  Configure Codex summarize routing?", True) in confirms
+    assert ("  Configure Pi summarize routing?", False) in confirms
+    assert ("  Configure advanced maintenance?", True) in confirms
+    data = load_config_file(target)["plugins"]
+    assert data["codex"]["summarize"] == codex_summarize
+    assert data["pi"]["project_review"] == pi_review
+
+
+def test_global_wizard_disabling_enabled_task_keeps_other_values(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "config.toml"
+    save_config(
+        {"plugins": {"pi": {"project_review": {"enabled": True, "provider": "openai", "model": "mini"}}}},
+        target,
+    )
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+    _install_wizard_responder(
+        monkeypatch,
+        confirm=lambda label, default: (
+            False
+            if "Pi project review enabled" in label
+            else True
+            if "Configure advanced maintenance" in label
+            else default
+        ),
+    )
+
+    result = CliRunner().invoke(cli, ["config", "init"])
+
+    assert result.exit_code == 0, result.output
+    task = load_config_file(target)["plugins"]["pi"]["project_review"]
+    assert task == {"enabled": False, "provider": "openai", "model": "mini"}
 
 
 def test_config_init_preserves_explicitly_disabled_ignore_files(monkeypatch) -> None:
@@ -331,3 +494,26 @@ def test_config_list_default_collection_uses_resolved_priority(tmp_path: Path, m
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["milvus"]["collection"] == "derived_collection"
+
+
+def test_wizard_asks_base_url_before_model(tmp_path: Path, monkeypatch) -> None:
+    """Endpoint first, then model: an OpenAI-compatible URL decides which models exist."""
+    target = tmp_path / "config.toml"
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+    _confirms, prompts = _install_wizard_responder(monkeypatch)
+
+    result = CliRunner().invoke(cli, ["config", "init"])
+
+    assert result.exit_code == 0, result.output
+    embedding_provider = "  Provider (openai/google/voyage/jina/mistral/ollama/local/onnx)"
+    llm_provider = "  Provider (empty/openai/anthropic/gemini)"
+    detail_order = ["  Base URL (empty for default, or env:VAR_NAME)", "  Model"]
+    assert prompts[prompts.index(embedding_provider) + 1 : prompts.index(embedding_provider) + 3] == detail_order
+    assert prompts[prompts.index(llm_provider) + 1 : prompts.index(llm_provider) + 3] == detail_order
+
+    saved = target.read_text()
+    embedding_block = saved.split("[embedding]", 1)[1].split("[", 1)[0]
+    llm_block = saved.split("[llm]", 1)[1].split("[", 1)[0]
+    assert embedding_block.index("base_url") < embedding_block.index("model")
+    assert llm_block.index("base_url") < llm_block.index("model")

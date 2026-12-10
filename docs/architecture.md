@@ -326,12 +326,13 @@ prompt_file = ""
 
 [llm]                                  # LLM for memsearch compact
 provider = ""                          # empty = compact defaults to openai
+base_url = ""
 model = ""
 
 [llm.providers.openai]                  # optional named providers for plugin summarization
 type = "openai"                         # openai/openai-compatible/anthropic/gemini
-model = "gpt-6-luna"
 base_url = ""
+model = "gpt-6-luna"
 api_key = "env:OPENAI_API_KEY"
 
 [plugins.claude-code.summarize]        # optional plugin summarize routing

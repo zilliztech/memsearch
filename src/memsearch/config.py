@@ -456,13 +456,24 @@ def _dict_to_llm_config(section_data: dict[str, Any]) -> LLMConfig:
     return LLMConfig(**kwargs)
 
 
+class ConfigParseError(ValueError):
+    """A malformed TOML config, with its path and the parser's error details."""
+
+
 def load_config_file(path: Path | str) -> dict[str, Any]:
-    """Read a TOML config file, returning a nested dict (or {} if missing)."""
+    """Read a TOML config file, returning a nested dict (or {} if missing).
+
+    Raises :class:`ConfigParseError` for malformed TOML so callers can report
+    the file and the problem instead of surfacing a library traceback.
+    """
     p = Path(path).expanduser()
     if not p.is_file():
         return {}
-    with open(p, "rb") as f:
-        return tomllib.load(f)
+    text = p.read_text(encoding="utf-8")
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigParseError(f"Cannot parse {p}: {exc}") from exc
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
