@@ -271,6 +271,67 @@ def test_git_subdirectory_owned_but_worktree_separate(fixture, tmp_path):
     assert reader.session_ids(fixture.conn, fixture.scope) == ["alias", "nested", "session"]
 
 
+def test_idle_capture_resolves_each_directory_once(fixture, store, tmp_path, monkeypatch):
+    from collections import Counter
+
+    sibling = tmp_path / "other-project"
+    sibling.mkdir()
+    for index in range(20):
+        fixture.session(f"own-{index}")
+        fixture.session(f"foreign-{index}", directory=sibling)
+    fixture.batch(store, initialize=True)
+    calls = Counter()
+    original_run = reader.subprocess.run
+
+    def count_git(command, *args, **kwargs):
+        if command[:2] == ["git", "-C"]:
+            calls[command[2]] += 1
+        return original_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(reader.subprocess, "run", count_git)
+    assert fixture.batch(store)[1] == 0
+    assert calls == {str(fixture.root): 1, str(sibling): 1}
+    assert fixture.journals() == ""
+
+
+def test_capture_refreshes_directory_ownership_between_batches(fixture, store, tmp_path):
+    sibling = tmp_path / "other-project"
+    sibling.mkdir()
+    alias = tmp_path / "project-alias"
+    alias.symlink_to(fixture.root, target_is_directory=True)
+    fixture.session("alias", directory=alias)
+    fixture.turn(session="alias")
+    fixture.batch(store, initialize=True)
+
+    alias.unlink()
+    alias.symlink_to(sibling, target_is_directory=True)
+    fixture.turn(40, session="alias")
+    queries = []
+    fixture.conn.set_trace_callback(queries.append)
+    assert fixture.batch(store)[1] == 0
+    assert not any("data FROM session_message" in query and "'alias'" in query for query in queries)
+    assert fixture.journals() == ""
+
+
+def test_capture_rechecks_directory_ownership_after_summary(fixture, store, tmp_path):
+    sibling = tmp_path / "other-project"
+    sibling.mkdir()
+    alias = tmp_path / "project-alias"
+    alias.symlink_to(fixture.root, target_is_directory=True)
+    fixture.session("alias", directory=alias)
+    fixture.turn(session="alias")
+
+    def move_during_summary(_turn):
+        alias.unlink()
+        alias.symlink_to(sibling, target_is_directory=True)
+        return "- Safe summary."
+
+    with pytest.raises(reader.TranscriptError, match="outside"):
+        fixture.batch(store, move_during_summary)
+    assert fixture.journals() == ""
+    assert store.db.execute("SELECT count(*) FROM v2_pending").fetchone()[0] == 1
+
+
 def test_foreign_payload_is_never_selected(fixture, store, tmp_path):
     from tests.opencode_v2_fixtures import parser
 
@@ -762,6 +823,7 @@ def test_recall_queries_serialize_with_capture_and_each_other(fixture, tmp_path,
     from tests.opencode_v2_fixtures import SCRIPTS
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # Windows Path.home()
     command = tmp_path / "exclusive-query.py"
     command.write_text(
         "import os,time\nfrom pathlib import Path\n"
@@ -822,6 +884,7 @@ def test_two_roots_share_cli_lock_but_infer_concurrently(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows Path.home()
     command = tmp_path / "exclusive-cli.py"
     command.write_text(
         "import fcntl,os,sys,time\nfrom pathlib import Path\n"
@@ -903,6 +966,7 @@ def test_cli_lock_cancellation_releases_waiter_owner_and_child(tmp_path, monkeyp
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows Path.home()
     command = tmp_path / "blocking-cli.py"
     command.write_text(
         "import fcntl,os,time\nfrom pathlib import Path\n"
@@ -973,3 +1037,38 @@ def test_cli_lock_cancellation_releases_waiter_owner_and_child(tmp_path, monkeyp
         assert stdout.strip() == "completed"
         with pytest.raises(ProcessLookupError):
             os.kill(child_pid, 0)
+
+
+def test_lock_released_on_process_exit(tmp_path):
+    from tests.opencode_v2_fixtures import SCRIPTS
+
+    lock = tmp_path / "shared.lock"
+    command = [
+        sys.executable,
+        "-u",
+        "-c",
+        (
+            "from capture import acquire_lock; from pathlib import Path; import sys; "
+            "print('starting'); handle = acquire_lock(Path(sys.argv[1])); print('acquired'); sys.stdin.read()"
+        ),
+        str(lock),
+    ]
+    with subprocess.Popen(command, cwd=SCRIPTS, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as owner:
+        try:
+            assert owner.stdout.readline().strip() == "starting"
+            assert owner.stdout.readline().strip() == "acquired"
+            with subprocess.Popen(
+                command, cwd=SCRIPTS, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True
+            ) as waiter:
+                try:
+                    assert waiter.stdout.readline().strip() == "starting"
+                    with pytest.raises(subprocess.TimeoutExpired):
+                        waiter.wait(timeout=0.2)
+                    owner.kill()
+                    owner.wait(timeout=5)
+                    output, _ = waiter.communicate(timeout=5)
+                    assert output.strip() == "acquired" and waiter.returncode == 0
+                finally:
+                    waiter.kill()
+        finally:
+            owner.kill()

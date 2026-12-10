@@ -68,6 +68,21 @@ class _MarkdownHandler(FileSystemEventHandler):
         if not event.is_directory and self._is_markdown(event.src_path):
             self._schedule("deleted", event.src_path)
 
+    def on_moved(self, event: FileSystemEvent) -> None:
+        """Report a rename as a delete of the old path and a change to the new one.
+
+        Atomic saves write a temp file and rename it over the target. The
+        destination's ``modified`` event replaces a pending ``deleted`` for
+        that same path, so the file that remains on disk is indexed.
+        """
+        if event.is_directory:
+            return
+        if self._is_markdown(event.src_path):
+            self._schedule("deleted", event.src_path)
+        dest = event.dest_path
+        if dest and self._is_markdown(dest) and self._should_process(dest):
+            self._schedule("modified", dest)
+
     def cancel_all(self) -> None:
         """Cancel all pending debounce timers."""
         with self._lock:
@@ -87,6 +102,8 @@ class FileWatcher:
     callback:
         Called with ``(event_type, file_path)`` on change.
         ``event_type`` is one of ``"created"``, ``"modified"``, ``"deleted"``.
+        Moves are split into ``"deleted"`` for a markdown source and
+        ``"modified"`` for a markdown destination that passes ``path_filter``.
     debounce_ms:
         Debounce delay in milliseconds.  Multiple events for the same
         file within this window are collapsed into one callback.

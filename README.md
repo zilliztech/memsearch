@@ -12,9 +12,12 @@
   <a href="https://pypi.org/project/memsearch/"><img src="https://img.shields.io/pypi/v/memsearch?style=flat-square&color=blue" alt="PyPI"></a>
   <a href="https://zilliztech.github.io/memsearch/platforms/claude-code/"><img src="https://img.shields.io/badge/Claude_Code-plugin-c97539?style=flat-square&logo=claude&logoColor=white" alt="Claude Code"></a>
   <a href="https://zilliztech.github.io/memsearch/platforms/codex/"><img src="https://img.shields.io/badge/Codex-plugin-ff6b35?style=flat-square" alt="Codex"></a>
+  <a href="https://zilliztech.github.io/memsearch/platforms/antigravity/"><img src="https://img.shields.io/badge/Antigravity-plugin-4285f4?style=flat-square" alt="Antigravity"></a>
   <a href="https://zilliztech.github.io/memsearch/platforms/dsh/"><img src="https://img.shields.io/badge/DeepSeek_Harness-plugin-4d6bfe?style=flat-square" alt="DeepSeek Harness"></a>
   <a href="https://zilliztech.github.io/memsearch/platforms/openclaw/"><img src="https://img.shields.io/badge/OpenClaw-plugin-4a9eff?style=flat-square" alt="OpenClaw"></a>
   <a href="https://zilliztech.github.io/memsearch/platforms/opencode/"><img src="https://img.shields.io/badge/OpenCode-plugin-22c55e?style=flat-square" alt="OpenCode"></a>
+  <a href="https://zilliztech.github.io/memsearch/platforms/pi/"><img src="https://img.shields.io/badge/Pi-plugin-8b5cf6?style=flat-square" alt="Pi"></a>
+  <a href="https://zilliztech.github.io/memsearch/platforms/workbuddy/"><img src="https://img.shields.io/badge/WorkBuddy-plugin-0f766e?style=flat-square" alt="WorkBuddy"></a>
   <a href="https://pypi.org/project/memsearch/"><img src="https://img.shields.io/badge/python-%3E%3D3.10-blue?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
   <a href="https://github.com/zilliztech/memsearch/blob/main/LICENSE"><img src="https://img.shields.io/github/license/zilliztech/memsearch?style=flat-square" alt="License"></a>
   <a href="https://github.com/zilliztech/memsearch/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/zilliztech/memsearch/test.yml?branch=main&style=flat-square" alt="Tests"></a>
@@ -25,14 +28,16 @@
 </p>
 
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/427b7152-bc16-408c-a8b0-59a2b05fd1e0" alt="memsearch demo" width="800">
+  <img src="https://github.com/user-attachments/assets/5d7ea7cd-7a01-471d-9f2d-cff45fd15696" alt="MemSearch saves a memory from Claude Code and recalls it in a later Codex session." width="800">
 </p>
 
 ## 📰 What's New
 
+- **Antigravity and Pi support** — automatic memory capture, progressive recall, and optional background maintenance. Setup guides: [Antigravity](docs/platforms/antigravity/installation.md) · [Pi](docs/platforms/pi/installation.md).
+
 - **Optional Jev reranking** — rerank memory search results with Jev through the TypeSafe API, with no local model download. See [configuration](docs/home/configuration.md#optional-remote-reranking) and the [Chinese/English evaluation](evaluation/reranking-evaluation.md).
 
-- **DeepSeek Harness support** — MemSearch now brings automatic capture, pre-step memory injection, native skill-based recall, background maintenance, and a read-only memory browser to [DeepSeek Harness (DSH)](https://zilliztech.github.io/memsearch/platforms/dsh/).
+- **DeepSeek Harness support** — MemSearch now brings automatic capture, recall hints, native skill-based recall, background maintenance, and a read-only memory browser to [DeepSeek Harness (DSH)](https://zilliztech.github.io/memsearch/platforms/dsh/).
 - **Skills from memory** — MemSearch now distills the workflows you repeat into reusable, installable agent skills (a third "procedural memory" layer) and keeps them up to date in the background. See [Skills from Memory](#skills-from-memory).
 - **Advanced memory maintenance** — optional background tasks keep durable `PROJECT.md` and `USER.md` notes current across sessions. See [Advanced Memory Maintenance](#advanced-memory-maintenance).
 
@@ -40,7 +45,7 @@
 
 ### Why memsearch?
 
-- 🌐 **All Platforms, One Memory** — memories flow across [Claude Code](plugins/claude-code/README.md), [Codex](plugins/codex/README.md), [DeepSeek Harness](plugins/dsh/README.md), [OpenClaw](plugins/openclaw/README.md), and [OpenCode](plugins/opencode/README.md). A conversation in one agent becomes searchable context in all others — no extra setup
+- 🌐 **All Platforms, One Memory** — memories flow across [Claude Code](plugins/claude-code/README.md), [Codex](plugins/codex/README.md), [Antigravity](docs/platforms/antigravity/index.md), [DeepSeek Harness](plugins/dsh/README.md), [OpenClaw](plugins/openclaw/README.md), [OpenCode](plugins/opencode/README.md), [Pi](plugins/pi/README.md), and [WorkBuddy](docs/platforms/workbuddy.md). A conversation in one agent becomes searchable context in all others — no extra setup
 - 👥 **For Agent Users**, install a plugin and get persistent memory with zero effort; **for Agent Developers**, use the full [CLI](https://zilliztech.github.io/memsearch/cli/) and [Python API](https://zilliztech.github.io/memsearch/python-api/) to build memory and harness engineering into your own agents
 - 📄 **Markdown is the source of truth** — inspired by [OpenClaw](https://github.com/openclaw/openclaw). Your memories are just `.md` files — human-readable, editable, version-controllable. Milvus is a "shadow index": a derived, rebuildable cache
 - 🔍 **Progressive retrieval, hybrid search, smart dedup, live sync** — 3-layer recall (search → expand → transcript); dense vector + BM25 sparse + RRF reranking; SHA-256 content hashing skips unchanged content; file watcher auto-indexes in real time
@@ -49,7 +54,7 @@
 
 ## 🧑‍💻 For Agent Users
 
-Pick your platform, install the plugin, and you're done. Each plugin captures conversations automatically and provides semantic recall with zero configuration.
+Choose your agent below for installation and configuration.
 
 <details open>
 <summary><h3>For Claude Code Users</h3></summary>
@@ -113,22 +118,41 @@ $memory-recall what did we discuss about deployment?
 </details>
 
 <details open>
+<summary><h3>For Antigravity Users</h3></summary>
+
+Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), sign in, then install MemSearch:
+
+```bash
+uv tool install --upgrade "memsearch[onnx]"
+agy plugin install https://github.com/zilliztech/memsearch/tree/main/plugins/antigravity
+```
+
+Start a new Antigravity conversation in your project. Completed turns are summarized with **Gemini 4 Hydrogen Low** and saved to Markdown. Ask about earlier work to search memory, expand a note, or trace it back to the original conversation.
+
+> 📖 [Antigravity setup and configuration](docs/platforms/antigravity/installation.md)
+
+</details>
+
+<details open>
 <summary><h3>For DeepSeek Harness Users</h3></summary>
 
 ```bash
-# Install the published plugin into your DSH profile
 uv tool install "memsearch[onnx]"
 dsh plugin --profile web add @zilliz/memsearch-dsh
-# Restart that DSH profile, or start a new session
 ```
 
-After installing, use DSH normally. Completed turns are captured automatically, and relevant memories are injected before the first model step only when they are useful.
+For default summaries with an API key saved on DSH's **Models** page, give
+`headless` jobs access to saved keys. Add or update this top-level entry in
+`~/.dsh/profiles/headless/cordis.patch.yml`, or ask `memory-config` to do it.
 
-**Verify it's working:**
-
-```bash
-ls .memsearch/memory/
+```yaml
+- id: credentials
+  name: '@deepseek-ai/dsh-credentials-local'
+  disabled: false
 ```
+
+Restart your DSH profile or start a new session. Complete a turn, then open
+today's file in `.memsearch/memory/` and check for a summary of what you discussed.
 
 **Recall memories** — ask naturally or tell DSH to use the registered `memory-recall` skill:
 
@@ -195,16 +219,38 @@ Ask about previous decisions or debugging sessions, and OpenCode can search memo
 
 </details>
 
+<details>
+<summary><h3>For Pi Users</h3></summary>
+
+MemSearch gives Pi persistent memory across sessions. Install the extension package:
+
+```bash
+pi install npm:@zilliz/memsearch-pi
+```
+
+Completed turns are summarized into `.memsearch/memory/` and indexed for recall. The extension registers `memory_search`, `memory_get` and `memory_transcript` as native tools, injects one short memory hint into the system prompt, and ships the `memory-recall`, `memory-config` and `memory-to-skill` skills.
+
+> 📖 [Pi Plugin docs](https://zilliztech.github.io/memsearch/platforms/pi/)
+
+</details>
+
+<details>
+<summary><h3>For WorkBuddy Users</h3></summary>
+
+Follow the [WorkBuddy setup guide](docs/platforms/workbuddy.md) to install the CLI and configure a summary API provider. Then add `zilliztech/memsearch` under **Skills → Kits** and install **memsearch**.
+
+</details>
+
 ### ⚙️ Configuration (all platforms)
 
 All plugins share the same memsearch backend. Configure once, works everywhere.
 
 #### Embedding
 
-Defaults to **ONNX bge-m3** — runs locally on CPU, no API key, no cost. On first launch the model (~558 MB) is downloaded from HuggingFace Hub.
+Use **ONNX bge-m3** for local CPU embeddings with no API key. On first launch the model (~558 MB) is downloaded from HuggingFace Hub.
 
 ```bash
-memsearch config set embedding.provider onnx     # default — local, free
+memsearch config set embedding.provider onnx     # local, free
 memsearch config set embedding.provider openai   # needs OPENAI_API_KEY
 memsearch config set embedding.provider ollama   # local, any model
 ```
@@ -253,23 +299,24 @@ memsearch config set milvus.uri http://localhost:19530
 
 #### Capture Summarization Routing
 
-Each plugin keeps its native capture summarizer unless you override it explicitly:
+For agents with a native summarizer, you can override its model:
 
 ```bash
 memsearch config set plugins.codex.summarize.model gpt-5.1-codex-mini
 memsearch config set plugins.opencode.summarize.model anthropic/claude-haiku
+memsearch config set plugins.pi.summarize.model anthropic/claude-haiku
 ```
 
 Advanced users can route plugin summarization through a memsearch-managed API provider:
 
 ```bash
 memsearch config set llm.providers.openai.type openai
-memsearch config set llm.providers.openai.model gpt-5-mini
+memsearch config set llm.providers.openai.model gpt-6-luna
 memsearch config set llm.providers.openai.api_key env:OPENAI_API_KEY
 memsearch config set plugins.codex.summarize.provider openai
 ```
 
-Leave `plugins.<platform>.summarize.provider` empty to preserve the platform's default behavior. Claude Code, Codex, OpenClaw, and OpenCode also accept `native`; DSH selects its headless-agent backend when the provider is unset. Plugin-specific summarize settings do not fall back to `llm.model`.
+[WorkBuddy](docs/platforms/workbuddy.md#configure-memory) requires a named API provider for summaries. For other platforms, leave `plugins.<platform>.summarize.provider` empty to preserve the platform's default behavior. Claude Code, Codex, Antigravity, OpenClaw, OpenCode, and Pi also accept `native`; DSH selects its headless-agent backend when the provider is unset. Plugin-specific summarize settings do not fall back to `llm.model`.
 
 You can also disable automatic capture globally for a platform while keeping the plugin installed:
 
@@ -296,7 +343,7 @@ Beyond the episodic journals and the semantic `PROJECT.md` / `USER.md` notes, Me
   <img width="1086" height="752" alt="MemSearch skill distillation demo" src="https://github.com/user-attachments/assets/39a90f1c-54e3-4c7a-b168-051f0e096d39">
 </p>
 
-Under the hood, candidates live in a git-tracked `.memsearch/skill-candidates/` store — diffable and revertible, and **inert until you install one** (that step is always yours). An optional background pass can also mine recurring workflows from your history on its own. Distilled skills follow the [Agent Skills](https://agentskills.io) open standard, so one capture is portable across Claude Code, Codex, DSH, OpenClaw, OpenCode, and other compatible agents.
+Under the hood, candidates live in a git-tracked `.memsearch/skill-candidates/` store — diffable and revertible, and **inert until you install one** (that step is always yours). An optional background pass can also mine recurring workflows from your history on its own. Distilled skills follow the [Agent Skills](https://agentskills.io) open standard, so one capture is portable across Claude Code, Codex, Antigravity, DSH, OpenClaw, OpenCode, Pi, and other compatible agents.
 
 **Turning it on is also just a sentence:** ask your agent *"enable MemSearch skill distillation"* (or *"make it more eager"*) and it configures things through the `memory-config` skill — it's off by default. Prefer editing files? The same settings live under `[plugins.<agent>.memory_to_skill]` in your MemSearch config. Full guide: **[Skills from Memory](https://zilliztech.github.io/memsearch/home/skills-from-memory/)**.
 
@@ -307,7 +354,7 @@ Under the hood, candidates live in a git-tracked `.memsearch/skill-candidates/` 
 - **Trace feature history** — understand how a feature evolved across sessions, including the files changed and tradeoffs discussed.
 - **Do code archaeology** — ask when and why a module, config, or workflow was changed before touching it again.
 - **Find the right session to resume** — ask which previous conversation covered a topic, recover the relevant context, and continue from there.
-- **Carry context across agents** — keep Claude Code, Codex, DeepSeek Harness, OpenClaw, and OpenCode working from the same project memory.
+- **Carry context across agents** — keep your agents working from the same project memory.
 
 ---
 
@@ -320,7 +367,8 @@ Beyond ready-to-use plugins, memsearch provides a complete **CLI and Python API*
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │                  🧑‍💻 For Agent Users (Plugins)                │
-│ Claude Code · Codex · DSH · OpenClaw · OpenCode · Your App   │
+│        Claude Code · Codex · Antigravity · DSH                │
+│            OpenClaw · OpenCode · Pi · WorkBuddy               │
 │                              │                               │
 ├────────────────────────────┬─────────────────────────────────┤
 │  🛠️ For Agent Developers   │  Build your own with ↓          │
@@ -413,7 +461,7 @@ User: "What did we discuss about batch size?"
 ```bash
 # Install as a global CLI tool — recommended when you mainly use the
 # `memsearch` command or any of the agent plugins (Claude Code, Codex,
-# DSH, OpenClaw, OpenCode), which all shell out to the CLI.
+# DSH, OpenClaw, OpenCode, Pi, WorkBuddy), which all shell out to the CLI.
 uv tool install memsearch       # via uv
 pipx install memsearch          # via pipx
 pip install memsearch           # plain pip
@@ -428,7 +476,7 @@ pip install memsearch           # into an activated venv
 <summary><b>Optional embedding providers</b></summary>
 
 ```bash
-# As a CLI tool (recommended — local ONNX, no API key)
+# Install local ONNX support for the CLI
 uv tool install "memsearch[onnx]"
 pipx install "memsearch[onnx]"
 pip install "memsearch[onnx]"
@@ -442,6 +490,8 @@ uv add "memsearch[onnx]"
 </details>
 
 ### 🐍 Python API — Give Your Agent Memory
+
+The Python API defaults to OpenAI (`OPENAI_API_KEY`). For local embeddings, pass `embedding_provider="onnx"`.
 
 ```python
 from memsearch import MemSearch
@@ -482,7 +532,8 @@ async def agent_chat(user_input: str) -> str:
 
     # 2. Think — call LLM with memory context
     resp = llm.chat.completions.create(
-        model="gpt-5-mini",
+        model="gpt-6-luna",
+        reasoning_effort="none",
         messages=[
             {"role": "system", "content": f"You have these memories:\n{context}"},
             {"role": "user", "content": user_input},
@@ -542,12 +593,13 @@ async def agent_chat(user_input: str) -> str:
 
     # 2. Think — call Claude with memory context
     resp = llm.messages.create(
-        model="claude-sonnet-4-6",
+        model="claude-sonnet-5-5",
         max_tokens=1024,
+        extra_body={"thinking": {"type": "between_tools"}},
         system=f"You have these memories:\n{context}",
         messages=[{"role": "user", "content": user_input}],
     )
-    answer = resp.content[0].text
+    answer = "\n".join(block.text for block in resp.content if block.type == "text")
 
     # 3. Remember
     save_memory(f"## {user_input}\n{answer}")
@@ -664,7 +716,7 @@ Collection priority: integration-derived default → `~/.memsearch/config.toml` 
 ## 🔗 Links
 
 - 📖 [Documentation](https://zilliztech.github.io/memsearch/) — full guides, API reference, and architecture details
-- 🔌 [Platform Plugins](https://zilliztech.github.io/memsearch/platforms/) — Claude Code, Codex, DeepSeek Harness, OpenClaw, OpenCode
+- 🔌 [Platform Plugins](https://zilliztech.github.io/memsearch/platforms/) — Claude Code, Codex, Antigravity, DeepSeek Harness, OpenClaw, OpenCode, Pi, WorkBuddy
 - 💡 [Design Philosophy](https://zilliztech.github.io/memsearch/design-philosophy/) — why markdown, why Milvus, competitor comparison
 - 🦞 [OpenClaw](https://github.com/openclaw/openclaw) — the memory architecture that inspired memsearch
 - 🗄️ [Milvus](https://milvus.io/) | [Zilliz Cloud](https://cloud.zilliz.com/signup?utm_source=github&utm_medium=referral&utm_campaign=memsearch-readme) — the vector database powering memsearch

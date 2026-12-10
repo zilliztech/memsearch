@@ -25,29 +25,77 @@ DEFAULT_NATIVE_MODELS = {
     "opencode": "",
     "openclaw": "",
     "dsh": "",  # dsh-headless uses the user's agent-default-model from settings.yaml
+    "antigravity": "gemini-4-hydrogen-low",
+    "pi": "",  # Pi maintenance reuses the user's configured/host default model
 }
+DSH_MAINTENANCE_TIMEOUT_SECONDS = 600
+_CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
-def run_command(cmd: list[str], *, env: dict[str, str], cwd: Path, timeout: int) -> str:
-    result = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=str(cwd),
-        timeout=timeout,
-        check=False,
-    )
-    stdout = (result.stdout or "").strip()
-    stderr = (result.stderr or "").strip()
-    if result.returncode != 0:
+def _kill_command_tree(process: subprocess.Popen) -> None:
+    import psutil
+
+    try:
+        parent = psutil.Process(process.pid)
+        children = parent.children(recursive=True)
+    except psutil.NoSuchProcess:
+        return
+    # Keep the caller in its host's process group: the outer watchdog can
+    # still terminate the entire runner tree if this inner cleanup fails.
+    for child in [*reversed(children), parent]:
+        with contextlib.suppress(psutil.NoSuchProcess):
+            child.kill()
+
+
+def resolve_executable(cmd: list[str], env: dict[str, str]) -> list[str]:
+    """Resolve PATH launchers, including Windows npm .cmd/.bat shims."""
+    executable = shutil.which(cmd[0], path=env.get("PATH"))
+    return [executable or cmd[0], *cmd[1:]]
+
+
+def run_command(cmd: list[str], *, env: dict[str, str], cwd: Path, timeout: int, input_text: str | None = None) -> str:
+    # File-backed stdin avoids a blocking pipe write before communicate's
+    # timeout starts on Windows, even if the CLI never reads its input.
+    with contextlib.ExitStack() as stack:
+        stdin = None
+        if input_text is not None:
+            stdin = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+            stdin.write(input_text.encode("utf-8"))
+            stdin.seek(0)
+        process = subprocess.Popen(
+            resolve_executable(cmd, env),
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            cwd=str(cwd),
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_command_tree(process)
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                # An escaped descendant may retain a pipe. Closing a buffered
+                # stream here can block on Windows' communicate reader thread;
+                # reap the direct child without waiting indefinitely for EOF.
+                process.wait(timeout=5)
+            raise
+    stdout = (stdout or "").strip()
+    stderr = (stderr or "").strip()
+    if process.returncode != 0:
         detail = "\n".join(part for part in (stdout, stderr) if part)
         if len(detail) > 2000:
             detail = detail[:1975] + "... [truncated]"
         command = " ".join(shlex.quote(_describe_arg(part)) for part in cmd)
         if len(command) > 300:
             command = command[:275] + "... [truncated]"
-        message = f"Command failed ({result.returncode}): {command}"
+        message = f"Command failed ({process.returncode}): {command}"
         if detail:
             message = f"{message}\n{detail}"
         raise RuntimeError(message)
@@ -60,6 +108,20 @@ def _describe_arg(arg: str, limit: int = 120) -> str:
     return f"<arg:{len(arg)} chars>"
 
 
+def split_command_line(command_line: str) -> list[str]:
+    """Split a host-owned command line (``MEMSEARCH_PI_BIN``/``DSH_CLI``).
+
+    These may name a launcher plus its script (``node /path/to/bin.js``) so the
+    caller can bypass a version-manager shim. Windows keeps backslashes.
+    """
+    lexer = shlex.shlex(command_line, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if os.name == "nt":
+        lexer.escape = ""  # Preserve Windows paths, including UNC paths.
+    return list(lexer)
+
+
 _CLAUDE_SAFE_MODE_ARGS: list[str] | None = None
 
 
@@ -70,11 +132,14 @@ def claude_safe_mode_args() -> list[str]:
         return _CLAUDE_SAFE_MODE_ARGS
     try:
         result = subprocess.run(
-            ["claude", "--help"],
+            resolve_executable(["claude", "--help"], dict(os.environ)),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
+            creationflags=_CREATE_NO_WINDOW,
         )
     except (OSError, subprocess.SubprocessError):
         _CLAUDE_SAFE_MODE_ARGS = []
@@ -97,6 +162,30 @@ def extract_task_json_output(output: str) -> str:
         if isinstance(parsed, dict) and "action" in parsed:
             return json.dumps(parsed, ensure_ascii=False)
     return output
+
+
+def _reexec(argv: list[str], env: dict[str, str]) -> None:
+    """Windows exec launches a child; wait and propagate its actual exit status."""
+    if os.name == "nt":
+        # Suppress console allocation and keep the standard handles connected to the host.
+        # GUI hosts may provide no usable stdout/stderr handles.
+        streams = {}
+        for name, stream in (("stdin", sys.stdin), ("stdout", sys.stdout), ("stderr", sys.stderr)):
+            try:
+                stream.fileno()
+            except (AttributeError, OSError, ValueError):
+                stream = subprocess.DEVNULL
+            streams[name] = stream
+        raise SystemExit(
+            subprocess.run(
+                argv,
+                env=env,
+                check=False,
+                creationflags=_CREATE_NO_WINDOW,
+                **streams,
+            ).returncode
+        )
+    os.execvpe(argv[0], argv, env)
 
 
 def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
@@ -137,8 +226,7 @@ def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
             if first_line.startswith("#!"):
                 python_bin = first_line[2:].strip().split()[0]
                 if python_bin:
-                    os.execvpe(
-                        python_bin,
+                    _reexec(
                         [python_bin, str(entrypoint), *sys.argv[1:]],
                         {**os.environ, "MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP": "1"},
                     )
@@ -148,8 +236,7 @@ def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
         return
 
     env = {**os.environ, "MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP": "1"}
-    os.execvpe(
-        uv,
+    _reexec(
         [
             uv,
             "run",
@@ -178,6 +265,12 @@ def run_native_provider(ctx, prompt: str) -> str:
     model = ctx.task_config.model or DEFAULT_NATIVE_MODELS.get(ctx.platform, "")
     env = {**os.environ, "MEMSEARCH_NO_WATCH": "1"}
 
+    if ctx.platform == "antigravity":
+        # This branch is only used by the dedicated Antigravity bundle.
+        from agy_maintenance import generate_task
+
+        return generate_task(ctx, prompt)
+
     if ctx.platform == "claude-code":
         cmd = [
             "claude",
@@ -199,11 +292,12 @@ def run_native_provider(ctx, prompt: str) -> str:
         cmd += [
             "--system-prompt",
             "You are a maintenance task runner. Output only the requested JSON object.",
-            prompt,
         ]
         env["CLAUDECODE"] = ""
         env["MEMSEARCH_DISABLE"] = "1"
-        return run_command(cmd, env=env, cwd=ctx.project_dir, timeout=120)
+        # Journal prompts can exceed Windows command-line limits. Keep content
+        # on stdin, where batch launchers cannot expand shell metacharacters.
+        return run_command(cmd, env=env, cwd=ctx.project_dir, timeout=120, input_text=prompt)
 
     if ctx.platform == "codex":
         with tempfile.NamedTemporaryFile(
@@ -229,10 +323,10 @@ def run_native_provider(ctx, prompt: str) -> str:
             cmd += ["-p", profile]
         if model:
             cmd += ["-m", model]
-        cmd.append(prompt)
+        cmd.append("-")
         env["MEMSEARCH_IN_STOP_WORKER"] = "1"
         try:
-            run_command(cmd, env=env, cwd=ctx.project_dir, timeout=120)
+            run_command(cmd, env=env, cwd=ctx.project_dir, timeout=120, input_text=prompt)
             return output_path.read_text(encoding="utf-8", errors="replace").strip()
         finally:
             output_path.unlink(missing_ok=True)
@@ -255,13 +349,38 @@ def run_native_provider(ctx, prompt: str) -> str:
         # is instructed to output only a JSON object, which we then extract.
         # DSH_CLI may be a full command line (e.g. `node /path/to/bin.js`).
         cli = os.environ.get("DSH_CLI", "dsh").strip()
-        cmd = [*shlex.split(cli), "--profile", "headless"]
+        command = split_command_line(cli)
+        if not command:
+            raise ValueError("DSH_CLI must name an executable")
+        cmd = [*command, "--profile", "headless"]
         if model:
             cmd += ["--patch", f"agent-default-model={{model:{model}}}"]
-        cmd.append(prompt)
         env["MEMSEARCH_DSH_SUMMARIZE"] = "1"  # keep the plugin inert inside the sub-agent
         env["MEMSEARCH_DISABLE"] = "1"
-        out = run_command(cmd, env=env, cwd=ctx.project_dir, timeout=180)
+        out = run_command(cmd, env=env, cwd=ctx.project_dir, timeout=DSH_MAINTENANCE_TIMEOUT_SECONDS, input_text=prompt)
+        return extract_task_json_output(out)
+
+    if ctx.platform == "pi":
+        # One-shot Pi agent. The extension passes the absolute invocation it
+        # resolved (process.execPath + argv[1]) via MEMSEARCH_PI_BIN so a
+        # version-manager shim on PATH cannot refuse to run; bare `pi` is the
+        # fallback. -p/--no-session keeps the run out of `pi -r`, --no-tools
+        # --no-skills --no-context-files keeps the task runner isolated, and
+        # extensions stay enabled so custom/virtual providers still resolve.
+        cli = os.environ.get("MEMSEARCH_PI_BIN", "").strip() or "pi"
+        cmd = split_command_line(cli)
+        if not cmd:
+            raise ValueError("MEMSEARCH_PI_BIN must name an executable")
+        cmd += ["-p", "--no-session", "--no-tools", "--no-skills", "--no-context-files"]
+        if model:
+            cmd += ["--model", model]
+        cmd += [
+            "--system-prompt",
+            "You are a maintenance task runner. Output only the requested JSON object.",
+            prompt,
+        ]
+        env["MEMSEARCH_DISABLE"] = "1"
+        out = run_command(cmd, env=env, cwd=ctx.project_dir, timeout=120)
         return extract_task_json_output(out)
 
     raise RuntimeError(f"Unsupported native maintenance platform {ctx.platform!r}")
@@ -306,7 +425,11 @@ def run_maintenance(platform, project_dir, memsearch_dir, cfg, *, native_runner=
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run plugin-local MemSearch maintenance tasks.")
-    parser.add_argument("--platform", required=True, choices=["claude-code", "codex", "opencode", "openclaw", "dsh"])
+    parser.add_argument(
+        "--platform",
+        required=True,
+        choices=["claude-code", "codex", "opencode", "openclaw", "dsh", "antigravity", "pi"],
+    )
     parser.add_argument("--project-dir", default=None)
     parser.add_argument("--memsearch-dir", default=None)
     parser.add_argument("--force", action="store_true")
@@ -315,12 +438,27 @@ def main() -> int:
 
     old_cwd = Path.cwd()
     try:
-        ensure_memsearch_importable()
+        if args.platform == "antigravity":
+            from bootstrap import bootstrap, require_core
+
+            bootstrap(Path(__file__).resolve())
+            require_core()
+        else:
+            ensure_memsearch_importable()
         from memsearch.config import resolve_config
 
         project_dir = Path(args.project_dir or old_cwd).expanduser().resolve()
         os.chdir(project_dir)
-        cfg = resolve_config()
+        if args.platform == "antigravity":
+            from runtime import collection, config, roots
+
+            if args.memsearch_dir:
+                os.environ["MEMSEARCH_DIR"] = args.memsearch_dir
+            project_dir, memory = roots({"workspacePaths": [str(project_dir)]})
+            args.memsearch_dir = str(memory)
+            cfg = config(project_dir, memory, collection(project_dir, memory))
+        else:
+            cfg = resolve_config()
 
         results, skill_result = run_maintenance(
             args.platform,
@@ -329,7 +467,7 @@ def main() -> int:
             cfg,
             force=args.force,
         )
-    except (KeyError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+    except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         sys.stderr.write(f"Maintenance error: {exc}\n")
         return 1
     finally:

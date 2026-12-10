@@ -1,31 +1,31 @@
 # Platform Overview
 
-memsearch provides plugins for 5 AI coding agent platforms. All plugins share the same core architecture: capture conversations to markdown, index with Milvus, recall via semantic search.
+The table compares the agent plugins maintained in the MemSearch repository. They capture conversations to Markdown, index them with Milvus, and recall them through semantic search.
 
 ---
 
 ## Comparison Table
 
-| Feature | [Claude Code](claude-code/index.md) | [Codex](codex/index.md) | [DeepSeek Harness](dsh/index.md) | [OpenClaw](openclaw/index.md) | [OpenCode](opencode/index.md) |
-|---------|:---:|:---:|:---:|:---:|:---:|
-| **Plugin type** | Shell hooks | Shell hooks | Native ESM + web client | TS registerTool | TS npm plugin |
-| **Capture method** | Stop hook (async) | Stop hook (async) | `session/event` turn end | agent_end hook | Execution events + SQLite recovery |
-| **Summarization** | `claude -p --model haiku` | `codex exec` | DSH headless agent | OpenClaw agent | Native `ctx.generate.text` |
-| **Recall mechanism** | SKILL.md (context: fork) | SKILL.md | Native skill | memory_search tool | memory_search tool |
-| **L3 transcript format** | Claude Code JSONL | Codex rollout JSONL | DSH session database | OpenClaw JSONL | OpenCode SQLite |
-| **Isolation** | Per-project collection | Per-project collection | Per-project collection | Per-workspace collection | Per-project collection |
-| **Install method** | Plugin marketplace | `install.sh` | `dsh plugin add` | `openclaw plugins install --force` + hook permissions | `opencode plugin add` |
-| **Embedding default** | ONNX bge-m3 (CPU) | ONNX bge-m3 (CPU) | ONNX bge-m3 (CPU) | ONNX bge-m3 (CPU) | ONNX bge-m3 (CPU) |
-| **API key required** | No (ONNX default) | No (ONNX default) | No (ONNX default) | No (ONNX default) | No (ONNX default) |
+| Feature | [Claude Code](claude-code/index.md) | [Codex](codex/index.md) | [Antigravity](antigravity/index.md) | [DeepSeek Harness](dsh/index.md) | [OpenClaw](openclaw/index.md) | [OpenCode](opencode/index.md) | [Pi](pi/index.md) | [WorkBuddy](workbuddy.md) |
+|---------|:---:|:---:| :---: |:---:|:---:|:---:|:---:| :---: |
+| **Plugin type** | Shell hooks | Shell hooks | Python hooks | Native ESM + web client | TS registerTool | TS npm plugin | Native TS extension | Shell hooks |
+| **Capture method** | Stop hook (async) | Stop hook (async) | Stop hook + detached worker | `session/event` turn end | agent_end hook | Execution events + SQLite recovery | `agent_settled` event | Stop hook |
+| **Summarization** | `claude -p --model haiku` | `codex exec` | `agy -p` (Hydrogen Low) | DSH headless agent | OpenClaw agent | Native `ctx.generate.text` | Pi model via `modelRegistry.complete` | Named API provider |
+| **Recall mechanism** | SKILL.md (context: fork) | SKILL.md | SKILL.md | Native skill | memory_search tool | memory_search tool | Native tools + SKILL.md | SKILL.md |
+| **L3 transcript format** | Claude Code JSONL | Codex rollout JSONL | Antigravity JSONL | DSH session database | OpenClaw JSONL | OpenCode SQLite | Pi session JSONL | WorkBuddy JSONL |
+| **Isolation** | Per-project collection | Per-project collection | Per-project collection | Per-project collection | Per-workspace collection | Per-project collection | Per-project collection | Per-project collection |
+| **Install method** | Plugin marketplace | `install.sh` | `agy plugin install` | `dsh plugin add` | `openclaw plugins install --force` + hook permissions | `opencode plugin add` | `pi install npm:@zilliz/memsearch-pi` | Desktop marketplace |
+| **Embedding default** | ONNX bge-m3 (CPU) | ONNX bge-m3 (CPU) | ONNX bge-m3 (CPU) | ONNX bge-m3 (CPU) | ONNX bge-m3 (CPU) | ONNX bge-m3 (CPU) | ONNX bge-m3 (CPU) | ONNX bge-m3 (CPU) |
+| **API key required** | No (ONNX default) | No (ONNX default) | No (native login + ONNX) | No (ONNX default) | No (ONNX default) | No (ONNX default) | No (Pi model + ONNX) | Yes, for summaries |
 
-Each plugin keeps its current native summarizer when the plugin-specific
-provider setting is empty. Claude Code, Codex, OpenClaw, and OpenCode also
-accept `native`; DSH selects its headless-agent backend when the provider is
+WorkBuddy requires a named API provider for capture. The other plugins keep their native summarizer when the plugin-specific provider setting is empty. Claude Code, Codex, Antigravity, OpenClaw, OpenCode, and Pi
+also accept `native`; DSH selects its headless-agent backend when the provider is
 unset. To override one plugin's native model, set
 `plugins.<platform>.summarize.model`, for example
 `plugins.claude-code.summarize.model`, `plugins.codex.summarize.model`,
-`plugins.dsh.summarize.model`, `plugins.openclaw.summarize.model`, or
-`plugins.opencode.summarize.model`.
+`plugins.antigravity.summarize.model`,
+`plugins.dsh.summarize.model`, `plugins.openclaw.summarize.model`,
+`plugins.opencode.summarize.model`, or `plugins.pi.summarize.model`.
 To route summarization through a memsearch-managed API provider, define
 `[llm.providers.<name>]` and set `plugins.<platform>.summarize.provider` to that
 name. These plugin settings do not fall back to `llm.model`.
@@ -90,7 +90,7 @@ All plugins write to the same markdown format:
 
 All plugins write standard markdown and derive collection names from the project directory using the same algorithm. Memories are automatically shared across platforms -- no manual configuration needed:
 
-- Memories written in **Claude Code** are searchable from **Codex**, **DSH**, **OpenClaw**, or **OpenCode**
+- Memories written in **Claude Code** are searchable from **Codex**, **Antigravity**, **DSH**, **OpenClaw**, **OpenCode**, or **WorkBuddy**
 - Same project directory = same collection name = shared memories
 - Different project directories, including linked worktrees, are naturally isolated
 - Different directories share memory only when configured with the same explicit `[milvus].collection`
@@ -103,9 +103,11 @@ All plugins write standard markdown and derive collection names from the project
 |----------|---------------------|
 | Primary Claude Code user | [Claude Code plugin](claude-code/index.md) -- most mature, marketplace install |
 | Codex user | [Codex plugin](codex/index.md) -- shell hooks, similar to Claude Code |
+| Antigravity user | [Antigravity plugin](antigravity/index.md) — native hooks and skills |
 | DeepSeek Harness user | [DSH plugin](dsh/index.md) -- native lifecycle events, skill recall, and web memory browser |
 | OpenClaw agent development | [OpenClaw plugin](openclaw/index.md) -- native TS integration, multi-agent isolation |
 | OpenCode user | [OpenCode plugin](opencode/index.md) -- npm package, SQLite-native capture |
+| WorkBuddy user | [WorkBuddy setup](workbuddy.md) |
 | Using multiple platforms | Install plugins on each -- they share the same memory backend |
 
 ---

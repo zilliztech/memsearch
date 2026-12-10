@@ -1,0 +1,6 @@
+{
+  "name": "memsearch",
+  "version": "0.1.4",
+  "description": "Project memory for WorkBuddy",
+  "hooks": "./.codebuddy-plugin/hooks.json"
+}

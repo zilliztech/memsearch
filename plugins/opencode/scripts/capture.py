@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
 import hashlib
 import importlib.util
 import json
@@ -16,14 +15,54 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import BinaryIO
 
-from opencode_turns import Scope, build_turns, get_db_path, open_source, session_ids, session_row
+from opencode_turns import (
+    CREATE_NO_WINDOW,
+    Scope,
+    build_turns,
+    get_db_path,
+    message_fingerprint,
+    open_source,
+    project_root,
+    session_ids,
+    session_row,
+)
 
 UNAVAILABLE = (
     "- Memory summary unavailable: summarizer failed or returned no usable output; "
     "transcript content was omitted. Use the transcript anchor for details."
 )
 MAX_SUMMARY = 16000
+
+
+def acquire_lock(path: Path) -> BinaryIO:
+    """Hold an OS lock until the handle closes, including on process exit."""
+    handle = path.open("a+b")
+    try:
+        if os.name == "nt":
+            import errno
+            import msvcrt
+            import time
+
+            # Every process locks the same byte, even in an existing empty file.
+            handle.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno != errno.EACCES:
+                        raise
+                    time.sleep(0.05)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        return handle
+    except BaseException:
+        handle.close()
+        raise
 
 
 @contextlib.contextmanager
@@ -35,8 +74,7 @@ def cli_lock():
     """
     state = Path.home() / ".memsearch"
     state.mkdir(parents=True, exist_ok=True)
-    with (state / ".opencode-cli.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with acquire_lock(state / ".opencode-cli.lock"):
         yield
 
 
@@ -88,6 +126,7 @@ def summarize(turn, cfg, command, root: str, native=native_request) -> str:
                 cwd=root,
                 env={**os.environ, "MEMSEARCH_NO_WATCH": "1"},
                 check=False,
+                creationflags=CREATE_NO_WINDOW,
             )
             output = result.stdout.strip() if result.returncode == 0 else ""
             bullets = [line for line in output.splitlines() if line.strip().startswith("- ")]
@@ -121,8 +160,7 @@ class CaptureStore:
         self.memory = self.root / ".memsearch/memory"
         state = self.root / ".memsearch"
         state.mkdir(parents=True, exist_ok=True)
-        self.lock = (state / ".capture-v2.lock").open("a")
-        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        self.lock = acquire_lock(state / ".capture-v2.lock")
         self.db = sqlite3.connect(state / "opencode-turns.db", timeout=5)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -166,13 +204,27 @@ class CaptureStore:
         ).fetchone()
 
     def prepare(self, source, turn):
-        fingerprint = hashlib.sha256(json.dumps(turn.messages, sort_keys=True).encode()).hexdigest()
+        fingerprint = message_fingerprint(turn.messages)
         self.db.execute(
             "INSERT OR IGNORE INTO v2_pending(source,session_id,turn_id,end_seq,fingerprint) VALUES(?,?,?,?,?)",
             (source, turn.session_id, turn.turn_id, turn.end_seq, fingerprint),
         )
         self.db.commit()
         row = self.pending(source, turn)
+        if (
+            row["entry"] is None
+            and row["end_seq"] == turn.end_seq
+            and row["fingerprint"] != fingerprint
+            and row["fingerprint"] == turn.legacy_fingerprint
+        ):
+            # Upgrade only an unstaged checkpoint of the exact inline projection.
+            # Prepared journal bytes and real host-message changes stay protected.
+            self.db.execute(
+                "UPDATE v2_pending SET fingerprint=? WHERE source=? AND session_id=? AND turn_id=?",
+                (fingerprint, source, turn.session_id, turn.turn_id),
+            )
+            self.db.commit()
+            row = self.pending(source, turn)
         if row["fingerprint"] != fingerprint or row["end_seq"] != turn.end_seq:
             raise RuntimeError("Pending turn changed in OpenCode; capture stopped without modifying its journal.")
         return row
@@ -216,6 +268,9 @@ class CaptureStore:
             handle.write(entry[len(tail) :])
             handle.flush()
             os.fsync(handle.fileno())
+        if os.name == "nt":
+            # Windows supports flushing the file above, but not opening its parent with os.open.
+            return
         # Ensure the new journal's directory entry survives an abrupt process exit.
         fd = os.open(journal.parent, os.O_RDONLY)
         try:
@@ -242,6 +297,8 @@ def source_key(db_path, scope):
 
 
 def capture_batch(conn, store, scope, db_path, summarizer, *, enabled=True, initialize=False):
+    # Reuse directory lookups within this finite scan, not across batches.
+    project_root.cache_clear()
     source = source_key(db_path, scope)
     fresh = store.db.execute("SELECT 1 FROM v2_sources WHERE source=?", (source,)).fetchone() is None
     if fresh and initialize:
@@ -314,6 +371,7 @@ def capture_batch(conn, store, scope, db_path, summarizer, *, enabled=True, init
                 store.stage_entry(source, turn, summary, db_path)
                 pending = store.pending(source, turn)
             # Inference can outlive a session move or a projection update.
+            project_root.cache_clear()
             session_row(conn, session_id, scope)
             latest = next((t for t in build_turns(conn, session_id, cursor) if t.turn_id == turn.turn_id), None)
             if latest is None or latest.status != "complete":
@@ -359,7 +417,17 @@ def main():
                 with contextlib.closing(open_source(db_path)) as conn:
                     session_row(conn, args.session_id, scope)
                 with cli_lock():
-                    return subprocess.run([*command, *query], timeout=110, check=False).returncode
+                    return subprocess.run(
+                        [*command, *query],
+                        timeout=110,
+                        check=False,
+                        creationflags=CREATE_NO_WINDOW,
+                        # Explicit handles survive CREATE_NO_WINDOW, including
+                        # the Windows virtual-environment Python launcher.
+                        stdin=subprocess.DEVNULL,
+                        stdout=sys.stdout,
+                        stderr=sys.stderr,
+                    ).returncode
         runner = maintenance_module()
         runner.ensure_memsearch_importable(Path(__file__).resolve())
         from memsearch.config import resolve_config
@@ -411,6 +479,7 @@ def main():
                         capture_output=True,
                         timeout=120,
                         check=False,
+                        creationflags=CREATE_NO_WINDOW,
                     )
                 if result.returncode != 0:
                     raise RuntimeError("Memory indexing failed; the journal is saved and indexing will retry.")

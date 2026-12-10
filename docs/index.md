@@ -17,7 +17,7 @@ Pick your platform, install the plugin, and you're done. memsearch captures conv
 - **Trace feature history** — understand how a feature evolved across sessions, including the files changed and tradeoffs discussed.
 - **Do code archaeology** — ask when and why a module, config, or workflow was changed before touching it again.
 - **Find the right session to resume** — ask which previous conversation covered a topic, recover the relevant context, and continue from there.
-- **Carry context across agents** — keep Claude Code, Codex, DeepSeek Harness, OpenClaw, and OpenCode working from the same project memory.
+- **Carry context across agents** — keep your agents working from the same project memory.
 
 ### Claude Code Plugin
 
@@ -45,16 +45,40 @@ codex --yolo
 
 [:octicons-arrow-right-24: Codex Plugin docs](platforms/codex/index.md){ .md-button }
 
+### Antigravity Plugin
+
+Automatic Markdown memory, Hydrogen Low summaries using your Antigravity login, and skill-based search across sessions.
+
+Install the Python core from PyPI and the plugin from GitHub:
+
+```bash
+uv tool install --upgrade "memsearch[onnx]"
+agy plugin install https://github.com/zilliztech/memsearch/tree/main/plugins/antigravity
+```
+
+[:octicons-arrow-right-24: Antigravity setup](platforms/antigravity/installation.md){ .md-button }
+
 ### DeepSeek Harness Plugin
 
-Native DSH integration with automatic capture, selective pre-step injection, skill-based recall, background maintenance, and a compact web memory browser.
+MemSearch saves turn summaries and lets DSH recall them in later sessions.
 
 ```bash
 uv tool install "memsearch[onnx]"
 dsh plugin --profile web add @zilliz/memsearch-dsh
 ```
 
-Use any DSH profile name in place of `web`, then restart that profile or begin a new session.
+For default summaries with an API key saved on DSH's **Models** page, give
+`headless` jobs access to saved keys. Add or update this top-level entry in
+`~/.dsh/profiles/headless/cordis.patch.yml`, or ask `memory-config` to do it.
+
+```yaml
+- id: credentials
+  name: '@deepseek-ai/dsh-credentials-local'
+  disabled: false
+```
+
+Replace `web` with the profile you use. Restart it or start a new session,
+complete a turn, and check today's file in `.memsearch/memory/` for its summary.
 
 [:octicons-arrow-right-24: DeepSeek Harness Plugin docs](platforms/dsh/index.md){ .md-button .md-button--primary }
 
@@ -84,16 +108,29 @@ opencode plugin add @zilliz/memsearch-opencode
 
 [:octicons-arrow-right-24: OpenCode Plugin docs](platforms/opencode/index.md){ .md-button }
 
+### Pi Plugin
+
+Persistent memory for Pi. Completed turns are summarized by Pi's own model, indexed in Markdown, and recalled through native `memory_search`, `memory_get`, and `memory_transcript` tools.
+
+```bash
+pi install npm:@zilliz/memsearch-pi
+```
+
+[:octicons-arrow-right-24: Pi Plugin docs](platforms/pi/index.md){ .md-button }
+
+??? info "WorkBuddy"
+    Use a named API provider to save conversations to project memory. [Set up WorkBuddy](platforms/workbuddy.md).
+
 ### One Memory, All Platforms
 
 All platforms share the same markdown memory format and derive collection names from the project directory using the same algorithm. A conversation in one agent becomes searchable context in all others -- no extra setup needed.
 
-| | [Claude Code](platforms/claude-code/index.md) | [Codex](platforms/codex/index.md) | [DeepSeek Harness](platforms/dsh/index.md) | [OpenClaw](platforms/openclaw/index.md) | [OpenCode](platforms/opencode/index.md) |
-|---|:---:|:---:|:---:|:---:|:---:|
-| **Plugin type** | Shell hooks | Shell hooks | Native ESM plugin | TS plugin | TS plugin |
-| **Capture** | Stop hook + Haiku | Stop hook + Codex | DSH turn events + headless agent | agent_end hook | Execution events + SQLite recovery |
-| **Recall** | SKILL.md (fork) | SKILL.md | Native skill | memory_search tool | memory_search tool |
-| **Install** | Plugin marketplace | `install.sh` | `dsh plugin add` | `openclaw plugins install --force` + hook permissions | `opencode plugin add` |
+| | [Claude Code](platforms/claude-code/index.md) | [Codex](platforms/codex/index.md) | [Antigravity](platforms/antigravity/index.md) | [DeepSeek Harness](platforms/dsh/index.md) | [OpenClaw](platforms/openclaw/index.md) | [OpenCode](platforms/opencode/index.md) | [Pi](platforms/pi/index.md) | [WorkBuddy](platforms/workbuddy.md) |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Plugin type** | Shell hooks | Shell hooks | Python hooks | Native ESM plugin | TS plugin | TS plugin | TS extension | Shell hooks |
+| **Capture** | Stop hook + Haiku | Stop hook + Codex | Stop hook + Hydrogen Low | DSH turn events + headless agent | agent_end hook | Execution events + SQLite recovery | `agent_settled` + Pi model | Stop hook + API provider |
+| **Recall** | SKILL.md (fork) | SKILL.md | SKILL.md | Native skill | memory_search tool | memory_search tool | Native tools + SKILL.md | SKILL.md |
+| **Install** | Plugin marketplace | `install.sh` | `agy plugin install` | `dsh plugin add` | `openclaw plugins install --force` + hook permissions | `opencode plugin add` | `pi install` | Desktop marketplace |
 
 [:octicons-arrow-right-24: Platform comparison](platforms/index.md){ .md-button }
 

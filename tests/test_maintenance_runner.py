@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -22,9 +23,23 @@ def _load_runner():
 def test_plugin_maintenance_runner_copies_match_shared() -> None:
     root = Path(__file__).resolve().parents[1]
     shared = (root / "plugins" / "_shared" / "scripts" / "maintenance-runner.py").read_text(encoding="utf-8")
-    for platform in ["claude-code", "codex", "openclaw", "opencode", "dsh"]:
+    for platform in ["claude-code", "codex", "openclaw", "opencode", "dsh", "antigravity", "pi"]:
         copied = (root / "plugins" / platform / "scripts" / "maintenance-runner.py").read_text(encoding="utf-8")
         assert copied == shared
+
+
+def test_reexec_keeps_stdin_connected_to_the_child() -> None:
+    runner = Path(__file__).resolve().parents[1] / "plugins" / "_shared" / "scripts" / "maintenance-runner.py"
+    parent = (
+        "import os,runpy,sys\n"
+        "module = runpy.run_path(sys.argv[1])\n"
+        "module['_reexec']([sys.executable, '-c', 'print(input())'], os.environ.copy())\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", parent, str(runner)], input="host reply\n", capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "host reply"
 
 
 def test_plugin_maintenance_runner_uses_global_config(tmp_path: Path, monkeypatch) -> None:
@@ -75,8 +90,9 @@ def test_codex_native_runner_uses_profile_and_last_message(tmp_path: Path, monke
     runner = _load_runner()
     captured = {}
 
-    def fake_run_command(cmd, *, env, cwd, timeout):
+    def fake_run_command(cmd, *, env, cwd, timeout, input_text=None):
         captured["cmd"] = cmd
+        captured["input"] = input_text
         captured["env"] = env
         captured["cwd"] = cwd
         output_path = Path(cmd[cmd.index("-o") + 1])
@@ -96,6 +112,8 @@ def test_codex_native_runner_uses_profile_and_last_message(tmp_path: Path, monke
 
     assert json.loads(result) == {"action": "none", "reason": "ok"}
     assert captured["cmd"][0:2] == ["codex", "exec"]
+    assert captured["cmd"][-1] == "-"
+    assert captured["input"] == "prompt"
     assert captured["cmd"][captured["cmd"].index("-p") + 1] == "zilliz"
     assert "-o" in captured["cmd"]
     assert "features.hooks=false" in captured["cmd"]
@@ -106,8 +124,9 @@ def test_claude_native_runner_passes_prompt_as_user_input(tmp_path: Path, monkey
     runner = _load_runner()
     captured = {}
 
-    def fake_run_command(cmd, *, env, cwd, timeout):
+    def fake_run_command(cmd, *, env, cwd, timeout, input_text=None):
         captured["cmd"] = cmd
+        captured["input"] = input_text
         captured["env"] = env
         captured["cwd"] = cwd
         return '{"action":"none","reason":"ok"}'
@@ -124,7 +143,8 @@ def test_claude_native_runner_passes_prompt_as_user_input(tmp_path: Path, monkey
     assert json.loads(result) == {"action": "none", "reason": "ok"}
     assert captured["env"]["MEMSEARCH_DISABLE"] == "1"
     assert captured["cmd"][0:2] == ["claude", "-p"]
-    assert captured["cmd"][-1] == "maintenance prompt"
+    assert captured["input"] == "maintenance prompt"
+    assert "maintenance prompt" not in captured["cmd"]
     assert captured["cmd"][captured["cmd"].index("--system-prompt") + 1] != "maintenance prompt"
     assert captured["env"]["CLAUDECODE"] == ""
 
@@ -132,7 +152,7 @@ def test_claude_native_runner_passes_prompt_as_user_input(tmp_path: Path, monkey
 def test_openclaw_native_runner_extracts_json_from_noisy_output(tmp_path: Path, monkeypatch) -> None:
     runner = _load_runner()
 
-    def fake_run_command(cmd, *, env, cwd, timeout):
+    def fake_run_command(cmd, *, env, cwd, timeout, input_text=None):
         return "\n".join(
             [
                 "[plugins] [memsearch] Plugin loaded.",
@@ -202,8 +222,10 @@ def test_dsh_native_runner_uses_headless_profile_and_dsh_cli(tmp_path: Path, mon
     runner = _load_runner()
     captured = {}
 
-    def fake_run_command(cmd, *, env, cwd, timeout):
+    def fake_run_command(cmd, *, env, cwd, timeout, input_text=None):
+        assert timeout == 600
         captured["cmd"] = cmd
+        captured["input"] = input_text
         captured["env"] = env
         captured["cwd"] = cwd
         return '{"action":"none","reason":"ok"}'
@@ -219,7 +241,8 @@ def test_dsh_native_runner_uses_headless_profile_and_dsh_cli(tmp_path: Path, mon
     result = runner.run_native_provider(ctx, "maintenance prompt")
 
     assert json.loads(result) == {"action": "none", "reason": "ok"}
-    assert captured["cmd"] == ["node", "/opt/dsh/bin.js", "--flag", "--profile", "headless", "maintenance prompt"]
+    assert captured["cmd"] == ["node", "/opt/dsh/bin.js", "--flag", "--profile", "headless"]
+    assert captured["input"] == "maintenance prompt"
     assert captured["cwd"] == tmp_path
     assert captured["env"]["DSH_CLI"] == "node /opt/dsh/bin.js --flag"
     assert captured["env"]["MEMSEARCH_DSH_SUMMARIZE"] == "1"  # plugin inert inside the sub-agent
@@ -230,8 +253,9 @@ def test_dsh_native_runner_defaults_to_plain_dsh_command(tmp_path: Path, monkeyp
     runner = _load_runner()
     captured = {}
 
-    def fake_run_command(cmd, *, env, cwd, timeout):
+    def fake_run_command(cmd, *, env, cwd, timeout, input_text=None):
         captured["cmd"] = cmd
+        captured["input"] = input_text
         return '{"action":"none","reason":"ok"}'
 
     monkeypatch.setattr(runner, "run_command", fake_run_command)
@@ -245,18 +269,102 @@ def test_dsh_native_runner_defaults_to_plain_dsh_command(tmp_path: Path, monkeyp
     result = runner.run_native_provider(ctx, "maintenance prompt")
 
     assert json.loads(result) == {"action": "none", "reason": "ok"}
-    assert captured["cmd"] == ["dsh", "--profile", "headless", "maintenance prompt"]
+    assert captured["cmd"] == ["dsh", "--profile", "headless"]
+    assert captured["input"] == "maintenance prompt"
+
+
+def _pi_ctx(tmp_path: Path, model: str = ""):
+    return SimpleNamespace(platform="pi", project_dir=tmp_path, task_config=SimpleNamespace(model=model))
+
+
+def test_pi_native_runner_uses_one_shot_pi_command(tmp_path: Path, monkeypatch) -> None:
+    runner = _load_runner()
+    captured = {}
+
+    def fake_run_command(cmd, *, env, cwd, timeout, input_text=None):
+        captured["cmd"] = cmd
+        captured["env"] = env
+        captured["cwd"] = cwd
+        captured["timeout"] = timeout
+        return 'Here you go:\n{"action":"none","reason":"ok"}'
+
+    monkeypatch.setattr(runner, "run_command", fake_run_command)
+    monkeypatch.delenv("MEMSEARCH_PI_BIN", raising=False)
+
+    result = runner.run_native_provider(_pi_ctx(tmp_path), "maintenance prompt")
+
+    assert json.loads(result) == {"action": "none", "reason": "ok"}  # JSON extracted from noise
+    assert captured["cmd"] == [
+        "pi",
+        "-p",
+        "--no-session",
+        "--no-tools",
+        "--no-skills",
+        "--no-context-files",
+        "--system-prompt",
+        "You are a maintenance task runner. Output only the requested JSON object.",
+        "maintenance prompt",
+    ]
+    assert captured["env"]["MEMSEARCH_DISABLE"] == "1"  # plugin inert inside the child process
+    assert captured["cwd"] == tmp_path
+    assert captured["timeout"] == 120
+
+
+def test_pi_native_runner_honours_invocation_and_model(tmp_path: Path, monkeypatch) -> None:
+    runner = _load_runner()
+    captured = {}
+
+    def fake_run_command(cmd, *, env, cwd, timeout, input_text=None):
+        captured["cmd"] = cmd
+        return '{"action":"none"}'
+
+    monkeypatch.setattr(runner, "run_command", fake_run_command)
+    monkeypatch.setenv("MEMSEARCH_PI_BIN", "node /opt/pi/dist/cli.js --flag")
+
+    runner.run_native_provider(_pi_ctx(tmp_path, model="anthropic/claude-haiku-4-5"), "prompt")
+
+    assert captured["cmd"][:4] == ["node", "/opt/pi/dist/cli.js", "--flag", "-p"]
+    assert "--model" in captured["cmd"]
+    assert captured["cmd"][captured["cmd"].index("--model") + 1] == "anthropic/claude-haiku-4-5"
+    assert captured["cmd"][-1] == "prompt"
+
+
+def test_pi_is_a_native_maintenance_platform(tmp_path: Path) -> None:
+    runner = _load_runner()
+    assert runner.DEFAULT_NATIVE_MODELS["pi"] == ""
+
+    from memsearch.config import MemSearchConfig
+
+    cfg = MemSearchConfig()
+    seen = {}
+
+    def fake_native(ctx, prompt):
+        seen["platform"] = ctx.platform
+        return '{"action":"none"}'
+
+    results, skill_result = runner.run_maintenance(
+        "pi",
+        tmp_path,
+        tmp_path / ".memsearch",
+        cfg,
+        native_runner=fake_native,
+        force=True,
+    )
+    # Tasks are disabled by default, so nothing runs; the platform must still be
+    # accepted (previously an unknown platform raised KeyError before this point).
+    assert {r.task for r in results} == {"project_review", "user_profile"}
+    assert all(r.action == "disabled" for r in results)
+    assert skill_result.action == "disabled"
+    assert seen == {}
 
 
 def test_run_command_raises_with_exit_details(tmp_path: Path, monkeypatch) -> None:
     runner = _load_runner()
 
     def fake_run(*_args, **_kwargs):
-        return subprocess.CompletedProcess(
-            args=["tool"], returncode=2, stdout="partial output", stderr="bad credentials"
-        )
+        return SimpleNamespace(returncode=2, communicate=lambda **kwargs: ("partial output", "bad credentials"))
 
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner.subprocess, "Popen", fake_run)
 
     with pytest.raises(RuntimeError) as exc_info:
         runner.run_command(["tool", "run", "x" * 200], env={}, cwd=tmp_path, timeout=1)
@@ -272,8 +380,52 @@ def test_run_command_success_prefers_stdout(tmp_path: Path, monkeypatch) -> None
     runner = _load_runner()
 
     def fake_run(*_args, **_kwargs):
-        return subprocess.CompletedProcess(args=["tool"], returncode=0, stdout='{"ok": true}', stderr="warning")
+        return SimpleNamespace(returncode=0, communicate=lambda **kwargs: ('{"ok": true}', "warning"))
 
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner.subprocess, "Popen", fake_run)
 
     assert runner.run_command(["tool"], env={}, cwd=tmp_path, timeout=1) == '{"ok": true}'
+
+
+@pytest.mark.parametrize("task", ["project_review", "memory_to_skill"])
+def test_timed_out_maintenance_records_failure_and_retries(tmp_path, task):
+    from memsearch.config import MemSearchConfig
+
+    runner = _load_runner()
+    memory = tmp_path / ".memsearch/memory"
+    memory.mkdir(parents=True)
+    (memory / "2026-11-18.md").write_text("- Retry this synthetic maintenance task.\n")
+    output = tmp_path / ".memsearch/PROJECT.md"
+    output.write_text("Existing project memory.\n")
+    cfg = MemSearchConfig()
+    getattr(cfg.plugins.dsh, task).enabled = True
+
+    def slow(ctx, prompt):
+        return runner.run_command(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            env=os.environ.copy(),
+            cwd=tmp_path,
+            timeout=0.2,
+        )
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        runner.run_maintenance("dsh", tmp_path, None, cfg, native_runner=slow)
+    state_path = tmp_path / ".memsearch/.maintenance-state.json"
+    state = json.loads(state_path.read_text())[f"dsh.{task}"]
+    assert state["last_action"] == "error"
+    assert "TimeoutExpired" in state["last_error"]
+    assert output.read_text() == "Existing project memory.\n"
+    assert not (tmp_path / f".memsearch/.maintenance-dsh-{task}.lock").exists()
+    response = json.dumps({"action": "none", "reason": "retry succeeded", "skills": []})
+    calls = []
+
+    def success(ctx, prompt):
+        calls.append(ctx.task)
+        return response
+
+    runner.run_maintenance("dsh", tmp_path, None, cfg, native_runner=success)
+    state = json.loads(state_path.read_text())[f"dsh.{task}"]
+    assert state["last_success_at"]
+    assert "last_error" not in state
+    runner.run_maintenance("dsh", tmp_path, None, cfg, native_runner=success)
+    assert calls == [task], "a completed retry must restore the normal due-state gate"

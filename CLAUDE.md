@@ -86,17 +86,29 @@ plugins/claude-code/
 
 **Supporting hooks:**
 - `SessionStart` injects cold-start context (recent daily logs) so Claude knows history exists
-- `UserPromptSubmit` returns a lightweight `systemMessage` capability hint ("[memsearch] Recall available if needed") to increase skill trigger awareness
+- `UserPromptSubmit` returns the lightweight capability hint ("[memsearch] Recall available if needed") in `systemMessage` for the user and in `hookSpecificOutput.additionalContext` for the model, to increase skill trigger awareness
 - `Stop` hook is async and non-blocking — extracts last turn only, calls `claude -p --model haiku` (with `CLAUDECODE=` to bypass nested session detection) to summarize as third-person notes, appends to daily `.md`
 
 When modifying hooks/skills, keep in mind:
-- All hooks output JSON to stdout (`additionalContext` for context injection, `systemMessage` for visible hints, or empty `{}`)
+- All hooks output JSON to stdout (`additionalContext` for context injection, `systemMessage` for visible hints, or empty `{}`); `systemMessage` is user-visible only, so a hint that also has to reach the model is returned in both fields
 - `common.sh` is sourced by every hook — changes there affect all hooks. It derives a per-project `COLLECTION_NAME` via `derive-collection.sh` and passes `--collection` automatically through `run_memsearch()` and `start_watch()`
 - The watch process uses a PID file (`.memsearch/.watch.pid`) for singleton behavior. Milvus Lite falls back to one-time `index()` at session start
 - `stop.sh` has a recursion guard (`stop_hook_active`) since it calls `claude -p` internally, and sets `MEMSEARCH_NO_WATCH=1` to prevent the child process from interfering with the main session's watch
 - The `memory-recall` skill uses `context: fork` — the subagent has its own context window and does not see main conversation history
 - Leave `model` unset in the Claude Code skills' frontmatter so users can choose a default through `CLAUDE_CODE_SUBAGENT_MODEL`. See [skill model selection](docs/platforms/claude-code/memory-recall.md#which-model-runs-the-skill) for precedence and overrides
 - `transcript.py` lives in the plugin directory (not in core library) since it is entirely Claude Code JSONL-specific
+
+### Pi Plugin (`plugins/pi/`)
+
+A native TypeScript extension package (`@zilliz/memsearch-pi`, installed with `pi install`) — no shell hooks, no per-session database:
+
+- **Event wiring** (`index.ts`): `session_start` resolves scope/collection and starts the indexer; `before_agent_start` writes one `memsearch` section into `systemPromptOptions.sections` (hash-checked, so prompt caching survives); `agent_settled` captures the finished turn; `session_before_switch`/`session_before_fork` flush first; `session_shutdown` stops the watcher and indexer.
+- **Summarization is in-process**: `ctx.modelRegistry.complete()` with the user's active Pi model is the default (`summarize.provider = "native"`), falling back to a managed `memsearch summarize` provider, then a `pi -p` subprocess, then a deterministic bullet. Do not port the Claude Code "summarize via `claude -p` on Stop" pattern here.
+- **Capture** reads the session branch at settle time (last real user message → leaf, requires a normal `stopReason`), appends to `.memsearch/memory/YYYY-MM-DD.md` under an anchor `<!-- session:<sid> turn:<8-char entry id> transcript:<abs path> -->`, and is idempotent per anchor across processes.
+- **Tools** are registered at load with lazy scope access: `memory_search`, `memory_get`, `memory_transcript` (transcript access restricted to the project root + Pi's session store).
+- `runtime.ts`, `scope.ts`, `derive-collection.ts`, and `scripts/derive-collection.sh` are **copies** of the `plugins/opencode/` versions with a source comment — cross-plugin imports are forbidden and `scripts/check-plugin-isolation.sh` enforces it. Pi diverges where the hosts differ (no SQLite store, no `ctx.generate.text`).
+- Skills and prompts are synced from `plugins/_shared/` via `scripts/sync-{skills,prompts,scripts}.sh`; `pi` had to be added to those scripts' platform lists or the plugin directory would never receive shared updates.
+- Runtime settings (`memory_dir`, `context_injection`, `capture.*`, `index.*`) are exposed through `PluginPlatformConfig` and `memsearch config list`. Pi resolves them through the shared configuration layers, with `MEMSEARCH_PI_MEMORY_DIR` as an explicit environment override.
 
 ## Key Design Decisions
 
@@ -105,21 +117,24 @@ When modifying hooks/skills, keep in mind:
 - **ONNX bge-m3 as plugin default.** The Claude Code plugin hooks default to `onnx` provider (bge-m3, CPU, no API key). The Python API still defaults to `openai`.
 - **Hybrid search by default.** Every collection has both dense vector and BM25 sparse fields. Search uses RRF to combine them. RRF scores are normalized to `[0, 1]` (theoretical max = `num_retrievers / (k + 1)`).
 - **`[llm]` + `[prompts]` config.** New config sections for LLM provider selection and custom prompt templates. `[compact]` is deprecated but still works (fallback: `[llm]` > `[compact]` > defaults). Plugins read `prompts.summarize` for custom session summarization prompts. **Migration plan:** `[compact]` will be removed in the next major version (1.0). During the transition, `resolve_config()` emits a `DeprecationWarning` when user config files contain `[compact]`. The compact CLI command resolves LLM settings as `cfg.llm.* or cfg.compact.*`.
-- **Shared prompt template.** All five plugins share a single `summarize.txt` template (maintained in `plugins/_shared/prompts/`, synced via `scripts/sync-prompts.sh`). Template uses `{{AGENT_NAME}}` placeholder.
+- **Shared prompt template.** All agent plugins share a single `summarize.txt` template (maintained in `plugins/_shared/prompts/`, synced via `scripts/sync-prompts.sh`). Template uses `{{AGENT_NAME}}` placeholder.
 - **Remote Milvus `query()` requires a filter.** Use `chunk_hash != ""` as a "match all" filter when no filter is provided (Milvus Lite doesn't enforce this, but Milvus Server does).
 
 ## Versioning & Release
 
-**Six release components** — bump only the versioned components that changed:
+**Release components** — bump only the versioned components that changed:
 
 | Component | Version file | Publish channel |
 |-----------|-------------|-----------------|
 | **memsearch** (PyPI) | `pyproject.toml` | PyPI (automated via GitHub Actions on tag push) |
 | **Claude Code plugin** | `plugins/claude-code/.claude-plugin/plugin.json` | Marketplace (`.claude-plugin/marketplace.json`) |
+| **WorkBuddy plugin** | `plugins/claude-code/.codebuddy-plugin/plugin.json` | Marketplace (`.codebuddy-plugin/marketplace.json`) |
 | **Codex plugin** | *(none)* | `install.sh` (no version management) |
+| **Antigravity plugin** | `plugins/antigravity/plugin.json` | GitHub/local directory (`agy plugin install`) |
 | **DeepSeek Harness plugin** | `plugins/dsh/package.json` | npm (`@zilliz/memsearch-dsh`, trusted publishing via `release-dsh.yml`) |
 | **OpenClaw plugin** | `plugins/openclaw/package.json` | ClawHub (`clawhub package publish`) |
 | **OpenCode plugin** | `plugins/opencode/package.json` | npm (`@zilliz/memsearch-opencode`, trusted publishing via `release.yml`) |
+| **Pi plugin** | `plugins/pi/package.json` | npm (`@zilliz/memsearch-pi`, trusted publishing via `release-pi.yml`) |
 
 Use the repository-local `$release-memsearch` skill for release operations. See
 `CLAUDE.local.md` for machine-specific development and published-artifact E2E rules.

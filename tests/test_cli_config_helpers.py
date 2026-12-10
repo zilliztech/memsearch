@@ -177,6 +177,81 @@ def test_config_init_project_writes_only_allowlisted_keys(monkeypatch) -> None:
     }
 
 
+def test_global_config_init_keeps_workbuddy_provider(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "config.toml"
+    provider = {"type": "openai", "model": "summary-model", "api_key": "env:SUMMARY_API_KEY"}
+    save_config(
+        {"llm": {"providers": {"team": provider}}, "plugins": {"workbuddy": {"summarize": {"provider": "team"}}}},
+        target,
+    )
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+
+    result = CliRunner().invoke(cli, ["config", "init"], input="\n" * 160)
+    assert result.exit_code == 0, result.output
+    data = load_config_file(target)
+    assert data["llm"]["providers"]["team"] == provider
+    assert data["plugins"]["workbuddy"]["summarize"]["provider"] == "team"
+
+
+def test_global_config_init_suggests_current_anthropic_default_model(tmp_path: Path, monkeypatch) -> None:
+    """The wizard's suggested Anthropic model tracks the code default for the provider."""
+    target = tmp_path / "config.toml"
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+
+    captured_defaults: dict[str, object] = {}
+
+    def fake_prompt(text, default="", **_kwargs):
+        captured_defaults[text] = default
+        if text == "  Provider (empty/openai/anthropic/gemini)":
+            return "anthropic"
+        return default
+
+    monkeypatch.setattr(cli_module.click, "prompt", fake_prompt)
+    monkeypatch.setattr(cli_module.click, "confirm", lambda _text, default=False, **_kwargs: default)
+
+    result = CliRunner().invoke(cli, ["config", "init"])
+
+    assert result.exit_code == 0, result.output
+    assert captured_defaults["  Model"] == "claude-sonnet-5-5"
+
+
+def test_global_wizard_routes_antigravity_and_all_maintenance_tasks(tmp_path, monkeypatch):
+    target = tmp_path / "private.toml"
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+    monkeypatch.setattr(
+        cli_module.click, "confirm", lambda label, default=False: True if "Antigravity" in label else default
+    )
+    monkeypatch.setattr(
+        cli_module.click, "prompt", lambda label, default="", **kw: 2 if "min occurrences" in label else default
+    )
+    result = CliRunner().invoke(cli, ["config", "init"])
+    assert result.exit_code == 0, result.output
+    cfg = load_config_file(target)["plugins"]["antigravity"]
+    for name in ("summarize", "project_review", "user_profile", "memory_to_skill"):
+        assert cfg[name]["enabled"] and cfg[name]["provider"] == "native"
+        assert cfg[name]["model"] == "gemini-4-hydrogen-low"
+    assert cfg["memory_to_skill"]["min_occurrences"] == 2
+
+
+def test_antigravity_wizard_keeps_named_provider_model_fallback(tmp_path, monkeypatch):
+    target = tmp_path / "private.toml"
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    monkeypatch.setattr(cli_module, "resolve_config", MemSearchConfig)
+    monkeypatch.setattr(cli_module.click, "confirm", lambda label, default=False: default)
+    monkeypatch.setattr(
+        cli_module.click,
+        "prompt",
+        lambda label, default="", **kw: "team" if "Antigravity" in label and label.endswith("provider") else default,
+    )
+    result = CliRunner().invoke(cli, ["config", "init"])
+    assert result.exit_code == 0, result.output
+    for task in load_config_file(target)["plugins"]["antigravity"].values():
+        assert task["provider"] == "team" and task["model"] == ""
+
+
 def test_config_init_preserves_explicitly_disabled_ignore_files(monkeypatch) -> None:
     cfg = MemSearchConfig()
     monkeypatch.setattr(cli_module, "resolve_config", lambda: cfg)

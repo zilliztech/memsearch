@@ -11,6 +11,7 @@ from pathlib import Path
 import click
 
 from .chunker import _HEADING_RE
+from .compact import DEFAULT_OPENAI_MODEL
 from .config import (
     GLOBAL_CONFIG_PATH,
     MINIMAX_DEFAULT_LLM_MODEL,
@@ -19,6 +20,7 @@ from .config import (
     LLMProviderConfig,
     MemSearchConfig,
     config_to_dict,
+    deep_merge,
     get_config_value,
     is_minimax_llm_provider,
     load_config_file,
@@ -436,7 +438,9 @@ def search(
 
 @cli.command()
 @click.argument("chunk_hash")
-@click.option("--section/--no-section", default=True, help="Show full heading section (default).")
+@click.option(
+    "--section/--no-section", default=True, help="Show full heading section (default) or only the chunk's own lines."
+)
 @click.option("--lines", "-n", default=None, type=int, help="Show N lines before/after instead of full section.")
 @click.option("--json-output", "-j", is_flag=True, help="Output as JSON.")
 @_common_options
@@ -458,7 +462,8 @@ def expand(
     """Expand a memory chunk to show full context. [Claude Code plugin: L2]
 
     Look up CHUNK_HASH in the index, then read the source markdown file
-    to return the surrounding context (full heading section by default).
+    to return the surrounding context (full heading section by default,
+    or the chunk's own lines with --no-section).
 
     Part of the progressive disclosure workflow (search -> expand -> transcript).
     """
@@ -510,6 +515,10 @@ def expand(
                 "Re-run 'memsearch index <path>' to refresh it.",
                 err=True,
             )
+
+        if lines is None and not section:
+            # Chunk-only view: same range as `--lines 0`
+            lines = 0
 
         if lines is not None:
             # Show N lines before/after the chunk
@@ -839,7 +848,7 @@ def compact(
 
 
 @cli.command()
-@click.option("--plugin", required=True, help="Plugin platform name (claude-code, codex, opencode, openclaw).")
+@click.option("--plugin", required=True, help="Plugin platform name (e.g. claude-code, workbuddy, pi).")
 @click.option("--agent-name", default="", help="Agent display name for the summarize prompt.")
 def summarize(plugin: str, agent_name: str) -> None:
     """Summarize stdin using a configured memsearch-managed LLM provider."""
@@ -1133,9 +1142,9 @@ def config_init(project: bool) -> None:
     click.echo("\n── LLM (for memsearch compact) ──")
     click.echo("  Plugin summarization uses plugins.<platform>.summarize.model.")
     _llm_defaults = {
-        "openai": "gpt-5-mini",
+        "openai": DEFAULT_OPENAI_MODEL,
         "minimax": MINIMAX_DEFAULT_LLM_MODEL,
-        "anthropic": "claude-sonnet-4-6",
+        "anthropic": "claude-sonnet-5-5",
         "gemini": "gemini-3-flash-preview",
     }
     result["llm"] = {}
@@ -1166,6 +1175,8 @@ def config_init(project: bool) -> None:
         "codex": {"summarize": {}, "project_review": {}, "user_profile": {}},
         "opencode": {"summarize": {}, "project_review": {}, "user_profile": {}},
         "openclaw": {"summarize": {}, "project_review": {}, "user_profile": {}},
+        "antigravity": {"summarize": {}, "project_review": {}, "user_profile": {}, "memory_to_skill": {}},
+        "pi": {"summarize": {}, "project_review": {}, "user_profile": {}, "memory_to_skill": {}},
     }
     result["plugins"]["claude-code"]["summarize"]["enabled"] = click.confirm(
         "  Claude Code automatic summaries enabled",
@@ -1215,6 +1226,26 @@ def config_init(project: bool) -> None:
         "  OpenClaw summarize model",
         default=current.plugins.openclaw.summarize.model,
     )
+    antigravity = current.plugins.antigravity
+    section = result["plugins"]["antigravity"]["summarize"]
+    section["enabled"] = click.confirm(
+        "  Antigravity automatic summaries enabled", default=antigravity.summarize.enabled
+    )
+    section["provider"] = click.prompt(
+        "  Antigravity summarize provider", default=antigravity.summarize.provider or "native"
+    )
+    section["model"] = click.prompt(
+        "  Antigravity summarize model",
+        default=antigravity.summarize.model
+        or ("gemini-4-hydrogen-low" if section["provider"] in {"", "native"} else ""),
+    )
+    pi = current.plugins.pi
+    section = result["plugins"]["pi"]["summarize"]
+    section["enabled"] = click.confirm("  Pi automatic summaries enabled", default=pi.summarize.enabled)
+    section["provider"] = click.prompt("  Pi summarize provider", default=pi.summarize.provider or "native")
+    # Pi summarizes in-process with the session model by default; a model here
+    # is an optional cheaper override, so it stays empty unless the user asks.
+    section["model"] = click.prompt("  Pi summarize model", default=pi.summarize.model)
 
     click.echo("\n── Advanced maintenance ──")
     click.echo("  Disabled by default. Configure provider/model if you enable these tasks.")
@@ -1223,13 +1254,19 @@ def config_init(project: bool) -> None:
         ("codex", "Codex", current.plugins.codex),
         ("opencode", "OpenCode", current.plugins.opencode),
         ("openclaw", "OpenClaw", current.plugins.openclaw),
+        ("antigravity", "Antigravity", antigravity),
+        ("pi", "Pi", pi),
     ]:
         for task_name, task_label in [("project_review", "project review"), ("user_profile", "user profile")]:
             task = getattr(current_platform, task_name)
             section = result["plugins"][key][task_name]
             section["enabled"] = click.confirm(f"  {label} {task_label} enabled", default=task.enabled)
             section["provider"] = click.prompt(f"  {label} {task_label} provider", default=task.provider)
-            section["model"] = click.prompt(f"  {label} {task_label} model", default=task.model)
+            section["model"] = click.prompt(
+                f"  {label} {task_label} model",
+                default=task.model
+                or ("gemini-4-hydrogen-low" if key == "antigravity" and section["provider"] in {"", "native"} else ""),
+            )
             section["min_interval_hours"] = click.prompt(
                 f"  {label} {task_label} min interval hours",
                 default=task.min_interval_hours,
@@ -1237,6 +1274,34 @@ def config_init(project: bool) -> None:
             )
             section["input_dir"] = click.prompt(f"  {label} {task_label} input dir", default=task.input_dir)
             section["output_file"] = click.prompt(f"  {label} {task_label} output file", default=task.output_file)
+
+    task = antigravity.memory_to_skill
+    section = result["plugins"]["antigravity"]["memory_to_skill"]
+    section["enabled"] = click.confirm("  Antigravity memory to skill enabled", default=task.enabled)
+    section["provider"] = click.prompt("  Antigravity memory to skill provider", default=task.provider)
+    section["model"] = click.prompt(
+        "  Antigravity memory to skill model",
+        default=task.model or ("gemini-4-hydrogen-low" if section["provider"] in {"", "native"} else ""),
+    )
+    section["min_interval_hours"] = click.prompt(
+        "  Antigravity memory to skill min interval hours", default=task.min_interval_hours, type=int
+    )
+    section["input_dir"] = click.prompt("  Antigravity memory to skill input dir", default=task.input_dir)
+    section["min_occurrences"] = click.prompt(
+        "  Antigravity memory to skill min occurrences", default=task.min_occurrences, type=int
+    )
+    task = pi.memory_to_skill
+    section = result["plugins"]["pi"]["memory_to_skill"]
+    section["enabled"] = click.confirm("  Pi memory to skill enabled", default=task.enabled)
+    section["provider"] = click.prompt("  Pi memory to skill provider", default=task.provider)
+    section["model"] = click.prompt("  Pi memory to skill model", default=task.model)
+    section["min_interval_hours"] = click.prompt(
+        "  Pi memory to skill min interval hours", default=task.min_interval_hours, type=int
+    )
+    section["input_dir"] = click.prompt("  Pi memory to skill input dir", default=task.input_dir)
+    section["min_occurrences"] = click.prompt(
+        "  Pi memory to skill min occurrences", default=task.min_occurrences, type=int
+    )
 
     # Prompts
     click.echo("\n── Prompts ──")
@@ -1258,8 +1323,12 @@ def config_init(project: bool) -> None:
         "  User profile prompt file",
         default=current.prompts.user_profile,
     )
+    result["prompts"]["memory_to_skill"] = click.prompt(
+        "  Memory to skill prompt file", default=current.prompts.memory_to_skill
+    )
 
-    save_config(result, target)
+    # The global wizard edits a subset of settings. Keep named providers and other unprompted keys.
+    save_config(deep_merge(existing, result), target)
     click.echo(f"\nConfig saved to {target}")
 
 
@@ -1350,7 +1419,11 @@ def skills_group() -> None:
 
 
 @skills_group.command("distill")
-@click.option("--plugin", required=True, help="Plugin platform name (claude-code, codex, opencode, openclaw).")
+@click.option(
+    "--plugin",
+    required=True,
+    help="Plugin platform name (claude-code, codex, opencode, openclaw, dsh, antigravity, pi).",
+)
 @click.option("--force", is_flag=True, help="Run even if input is unchanged or not yet due.")
 def skills_distill(plugin: str, force: bool) -> None:
     """Mine recent memory journals for recurring workflows using a configured API provider.
@@ -1488,12 +1561,14 @@ def skills_install(name: str, paths: tuple[str, ...]) -> None:
 @click.option("--turn", "-t", default=None, help="Target turn/session id (prefix match); shows surrounding context.")
 @click.option("--context", "-c", default=3, type=int, help="Turns of context to show before/after --turn.")
 @click.option("--json-output", "-j", is_flag=True, help="Output as JSON.")
-def transcript_cmd(path: str, turn: str | None, context: int, json_output: bool) -> None:
+@click.option("--for-summary", is_flag=True, hidden=True)
+def transcript_cmd(path: str, turn: str | None, context: int, json_output: bool, for_summary: bool) -> None:
     """Show original conversation turns, with tool calls, from a session transcript.
 
     L3 of progressive recall (search -> expand -> transcript): pass the transcript
     path from a journal anchor to recover the exact commands, flags, and paths the
-    journal summary drops. Auto-detects Claude Code / Codex / OpenClaw formats.
+    journal summary drops. Auto-detects Claude Code / Codex / OpenClaw (also used by Pi
+    session logs) / WorkBuddy / Antigravity formats.
     """
     from . import transcript as transcript_mod
 
@@ -1508,6 +1583,9 @@ def transcript_cmd(path: str, turn: str | None, context: int, json_output: bool)
     except (FileNotFoundError, OSError) as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1) from None
+    if for_summary:
+        click.echo(json.dumps(transcript_mod.last_exchange(turns), ensure_ascii=False))
+        return
     turns = transcript_mod.select_turns(turns, turn, context)
     if json_output:
         payload = [

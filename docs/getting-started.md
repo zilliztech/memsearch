@@ -230,7 +230,8 @@ async def agent_chat(user_input: str) -> str:
 
     # 2. Think — call LLM with memory context
     resp = llm.chat.completions.create(
-        model="gpt-5-mini",
+        model="gpt-6-luna",
+        reasoning_effort="none",
         messages=[
             {
                 "role": "system",
@@ -282,12 +283,13 @@ llm = Anthropic()
 
 # In agent_chat(), replace the OpenAI call with:
 resp = llm.messages.create(
-    model="claude-sonnet-4-6",
+    model="claude-sonnet-5-5",
     max_tokens=1024,
+    extra_body={"thinking": {"type": "between_tools"}},
     system=f"You have these memories:\n{context}",
     messages=[{"role": "user", "content": user_input}],
 )
-answer = resp.content[0].text
+answer = "\n".join(block.text for block in resp.content if block.type == "text")
 ```
 
 ### Ollama variant (fully local, no API key)
@@ -575,7 +577,7 @@ model = ""
 
 [llm.providers.openai]        # optional named providers for plugin summarization
 type = "openai"               # openai/openai-compatible/anthropic/gemini
-model = "gpt-5-mini"
+model = "gpt-6-luna"
 base_url = ""
 api_key = "env:OPENAI_API_KEY"
 
@@ -590,6 +592,10 @@ model = ""                    # empty = Codex plugin default
 [plugins.opencode.summarize]
 provider = ""                 # empty/native = OpenCode native summarizer
 model = ""                    # native: empty = title-agent model, then host default
+
+[plugins.pi.summarize]
+provider = ""                 # empty/native = Pi's active model
+model = ""                    # e.g. "anthropic/claude-haiku"
 
 [plugins.openclaw.summarize]
 provider = ""                 # empty/native = OpenClaw native summarizer

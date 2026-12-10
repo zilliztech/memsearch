@@ -167,9 +167,7 @@ $ memsearch config set plugins.codex.project_review.output_file .memsearch/PROJE
 Set plugins.codex.project_review.output_file = .memsearch/PROJECT.md in /home/user/.memsearch/config.toml
 ```
 
-Supported plugin platforms are `claude-code`, `codex`, `opencode`, and
-`openclaw`. Supported plugin tasks are `summarize`, `project_review`,
-`user_profile`, and `memory_to_skill`.
+Platform keys are `claude-code`, `codex`, `antigravity`, `dsh`, `opencode`, `openclaw`, and `workbuddy`. All support `summarize`. All except WorkBuddy also support the background tasks `project_review`, `user_profile`, and `memory_to_skill`.
 
 #### `memsearch config get`
 
@@ -233,7 +231,7 @@ model = ""
 
 [llm.providers.openai]
 type = "openai"
-model = "gpt-5-mini"
+model = "gpt-6-luna"
 base_url = ""
 api_key = "env:OPENAI_API_KEY"
 
@@ -304,6 +302,7 @@ provider = "openai"
 | `llm.providers.<name>.model` | string | `""` | Default model for a named plugin summarization provider |
 | `llm.providers.<name>.base_url` | string | `""` | OpenAI-compatible API base URL for a named provider |
 | `llm.providers.<name>.api_key` | string | `""` | API key for a named provider (supports `env:VAR_NAME` syntax) |
+| `plugins.workbuddy.summarize.provider` | string | `""` | Named API provider for WorkBuddy capture. Empty or `native` skips capture. |
 | `plugins.claude-code.summarize.provider` | string | `""` | Claude Code summarize provider route (empty/`native` = native summarizer) |
 | `plugins.claude-code.summarize.model` | string | `""` | Claude Code native model override, or named provider model override |
 | `plugins.codex.summarize.provider` | string | `""` | Codex summarize provider route (empty/`native` = native summarizer) |
@@ -573,8 +572,8 @@ Use an LLM to compress all indexed chunks (or a subset) into a condensed markdow
 
 | Provider | Default Model |
 |----------|--------------|
-| `openai` | `gpt-5-mini` |
-| `anthropic` | `claude-sonnet-4-6` |
+| `openai` | `gpt-6-luna` |
+| `anthropic` | `claude-sonnet-5-5` |
 | `gemini` | `gemini-3-flash-preview` |
 
 ### Examples
@@ -710,7 +709,7 @@ $ memsearch expand a1b2c3d4e5f6 --json-output
 
 > 🔌 **Plugin command.** This command is part of the [platform plugins](platforms/index.md)' three-level progressive disclosure workflow (`search` → `expand` → `transcript`), but works as a standalone CLI tool for any JSONL transcript.
 
-Parse a session transcript and display its conversation turns **with the tool calls** — the exact commands and their output. Auto-detects Claude Code, Codex (rollout), and OpenClaw JSONL formats. This is "progressive disclosure level 3" -- drilling from a memory chunk down to the original conversation, where the detail the journal summary drops (precise commands, flags, paths) still lives.
+Parse a session transcript and display its conversation turns **with the tool calls** — the exact commands and their output. Auto-detects Claude Code, Codex (rollout), Antigravity, OpenClaw, and WorkBuddy JSONL formats. This is "progressive disclosure level 3" -- drilling from a memory chunk down to the original conversation, where the detail the journal summary drops (precise commands, flags, paths) still lives.
 
 ### Options
 

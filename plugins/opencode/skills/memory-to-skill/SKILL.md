@@ -23,6 +23,8 @@ notes are platform-specific — see your platform reference file:
 - OpenClaw → `references/openclaw.md`
 - OpenCode → `references/opencode.md`
 - DeepSeek Harness → `references/dsh.md`
+- Antigravity → `references/antigravity.md`
+- Pi → `references/pi.md`
 
 ## Intent routing
 

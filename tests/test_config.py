@@ -10,8 +10,10 @@ import tomli_w
 from memsearch.config import (
     EmbeddingConfig,
     MemSearchConfig,
+    PluginPlatformConfig,
     PluginsConfig,
     _dict_to_config,
+    config_to_dict,
     deep_merge,
     get_config_value,
     load_config_file,
@@ -47,6 +49,10 @@ def test_default_config():
     assert cfg.plugins.codex.user_profile.output_file == ".memsearch/USER.md"
     assert cfg.plugins.dsh.summarize.provider == ""
     assert cfg.plugins.dsh.summarize.model == ""
+    assert cfg.plugins.pi.summarize.enabled is True
+    assert cfg.plugins.pi.project_review.enabled is False
+    assert cfg.plugins.pi.project_review.input_dir == ".memsearch/memory"
+    assert cfg.plugins.pi.memory_to_skill.min_occurrences == 3
 
 
 def test_load_toml_file(tmp_path: Path):
@@ -505,7 +511,9 @@ def test_save_config_expands_user_in_string_path(tmp_path: Path, monkeypatch: py
     """save_config should expand '~' when given a string path."""
     fake_home = tmp_path / "home"
     fake_home.mkdir()
+    # Windows expands '~' using USERPROFILE.
     monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
 
     path = "~/.memsearch/test-config.toml"
     data = {"embedding": {"provider": "google"}}
@@ -522,6 +530,7 @@ def test_load_config_file_expands_user_in_string_path(tmp_path: Path, monkeypatc
     config_dir = fake_home / ".memsearch"
     config_dir.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
 
     data = {"milvus": {"collection": "from-home"}}
     config_path = config_dir / "test-config.toml"
@@ -598,6 +607,13 @@ def test_plugins_config_defaults():
     assert cfg.codex.summarize.model == ""
     assert cfg.opencode.summarize.model == ""
     assert cfg.openclaw.summarize.model == ""
+
+
+def test_plugins_config_keeps_existing_positional_arguments():
+    cc, codex, opencode, openclaw, dsh = (PluginPlatformConfig() for _ in range(5))
+    cfg = PluginsConfig(cc, codex, opencode, openclaw, dsh)
+    assert cfg.openclaw is openclaw and cfg.dsh is dsh
+    assert cfg.workbuddy is not openclaw
 
 
 def test_compact_config_new_fields():
@@ -742,3 +758,126 @@ def test_resolve_llm_provider_settings_passthrough_for_known_types(monkeypatch: 
     _clear_minimax_env(monkeypatch)
 
     assert resolve_llm_provider_settings("anthropic", model="claude-test") == ("anthropic", "claude-test", None, None)
+
+
+def test_pi_plugin_config_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The pi platform is addressable through plugins.pi.* dotted keys."""
+    cfg_path = tmp_path / "config.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", tmp_path / "nope.toml")
+
+    set_config_value("plugins.pi.summarize.provider", "native")
+    set_config_value("plugins.pi.summarize.model", "anthropic/claude-haiku-4-5")
+    set_config_value("plugins.pi.user_profile.enabled", True)
+
+    cfg = resolve_config()
+    assert cfg.plugins.pi.summarize.provider == "native"
+    assert cfg.plugins.pi.summarize.model == "anthropic/claude-haiku-4-5"
+    assert cfg.plugins.pi.user_profile.enabled is True
+    assert cfg.plugins.pi.user_profile.output_file == ".memsearch/USER.md"
+    assert get_config_value("plugins.pi.summarize.model", cfg) == "anthropic/claude-haiku-4-5"
+
+    saved = load_config_file(cfg_path)
+    assert saved["plugins"]["pi"]["summarize"]["model"] == "anthropic/claude-haiku-4-5"
+
+
+def test_pi_runtime_knobs_default_to_the_extension_defaults():
+    """Core defaults must match DEFAULT_PI_CONFIG in plugins/pi/runtime.ts."""
+    cfg = MemSearchConfig()
+    assert cfg.plugins.pi.memory_dir == ".memsearch/memory"
+    assert cfg.plugins.pi.context_injection is True
+    assert cfg.plugins.pi.capture.enabled is True
+    assert cfg.plugins.pi.capture.recover_turns == 3
+    assert cfg.plugins.pi.index.debounce_ms == 500
+    assert cfg.plugins.pi.index.min_interval_ms == 0
+    assert cfg.plugins.pi.summarize.max_input_chars == 8000
+
+
+def test_pi_runtime_knobs_survive_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """[plugins.pi] runtime knobs must reach config_to_dict instead of being dropped."""
+    cfg_path = tmp_path / "config.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", tmp_path / "nope.toml")
+    save_config(
+        {
+            "plugins": {
+                "pi": {
+                    "memory_dir": "/tmp/journals",
+                    "context_injection": False,
+                    "capture": {"enabled": False, "recover_turns": 5},
+                    "index": {"debounce_ms": 250, "min_interval_ms": 1000},
+                    "summarize": {"provider": "native", "max_input_chars": 4000},
+                }
+            }
+        },
+        cfg_path,
+    )
+
+    cfg = resolve_config()
+    assert cfg.plugins.pi.memory_dir == "/tmp/journals"
+    assert cfg.plugins.pi.context_injection is False
+    assert cfg.plugins.pi.capture.enabled is False
+    assert cfg.plugins.pi.capture.recover_turns == 5
+    assert cfg.plugins.pi.index.debounce_ms == 250
+    assert cfg.plugins.pi.index.min_interval_ms == 1000
+    assert cfg.plugins.pi.summarize.max_input_chars == 4000
+
+    dumped = config_to_dict(cfg)["plugins"]
+    assert dumped["pi"]["memory_dir"] == "/tmp/journals"
+    assert dumped["pi"]["context_injection"] is False
+    assert dumped["pi"]["capture"]["recover_turns"] == 5
+    assert dumped["pi"]["index"]["min_interval_ms"] == 1000
+    assert dumped["pi"]["summarize"]["max_input_chars"] == 4000
+    # Other platforms keep the shared table: no knobs they never read.
+    assert "memory_dir" not in dumped["codex"]
+    assert "capture" not in dumped["claude-code"]
+
+
+def test_set_config_value_accepts_platform_level_pi_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """plugins.<platform>.<field> is addressable next to the nested sections."""
+    cfg_path = tmp_path / "config.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", tmp_path / "nope.toml")
+
+    set_config_value("plugins.pi.memory_dir", "/tmp/journals")
+    set_config_value("plugins.pi.context_injection", "false")
+    set_config_value("plugins.pi.capture.recover_turns", "6")
+
+    cfg = resolve_config()
+    assert cfg.plugins.pi.memory_dir == "/tmp/journals"
+    assert cfg.plugins.pi.context_injection is False
+    assert cfg.plugins.pi.capture.recover_turns == 6
+
+    saved = load_config_file(cfg_path)["plugins"]["pi"]
+    assert saved["memory_dir"] == "/tmp/journals"
+    assert saved["capture"]["recover_turns"] == 6
+
+
+def test_set_config_value_rejects_unknown_plugin_knobs():
+    with pytest.raises(KeyError):
+        set_config_value("plugins.pi.bogus_knob", "x")
+    with pytest.raises(KeyError):
+        set_config_value("plugins.pi.capture.bogus_knob", "x")
+    # A shared-table field is not silently accepted for a platform that lacks it.
+    with pytest.raises(KeyError):
+        set_config_value("plugins.codex.memory_dir", "/tmp/x")
+
+
+def test_unknown_plugin_key_warns_instead_of_disappearing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A typo must surface as a warning; the value still falls back to the default."""
+    cfg_path = tmp_path / "config.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", tmp_path / "nope.toml")
+    save_config(
+        {"plugins": {"pi": {"memorydir": "/tmp/typo", "capture": {"recover_turn": 5}}}},
+        cfg_path,
+    )
+
+    with pytest.warns(UserWarning) as record:
+        cfg = resolve_config()
+
+    messages = " ".join(str(w.message) for w in record)
+    assert "plugins.pi.memorydir" in messages
+    assert "plugins.pi.capture.recover_turn" in messages
+    assert cfg.plugins.pi.memory_dir == ".memsearch/memory"
+    assert cfg.plugins.pi.capture.recover_turns == 3
