@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -129,7 +130,7 @@ def test_plugin_maintenance_runner_uses_global_config(tmp_path: Path, monkeypatc
         global_cfg,
     )
 
-    def fake_native(ctx, prompt: str) -> str:
+    def fake_native(ctx, prompt: str, cfg=None) -> str:
         assert ctx.project_dir == project
         assert "test shared runner" in prompt
         return json.dumps(
@@ -313,7 +314,11 @@ def test_dsh_native_runner_uses_headless_profile_and_dsh_cli(tmp_path: Path, mon
     result = runner.run_native_provider(ctx, "maintenance prompt")
 
     assert json.loads(result) == {"action": "none", "reason": "ok"}
-    assert captured["cmd"] == ["node", "/opt/dsh/bin.js", "--flag", "--profile", "headless"]
+    # Reused session (memsearch#871): the managed id rides along as --session-id.
+    assert captured["cmd"][:5] == ["node", "/opt/dsh/bin.js", "--flag", "--profile", "headless"]
+    assert captured["cmd"][5] == "--session-id"
+    uuid.UUID(captured["cmd"][6])  # plugin-managed session ids are UUIDs
+    assert len(captured["cmd"]) == 7
     assert captured["input"] == "maintenance prompt"
     assert captured["cwd"] == tmp_path
     assert captured["env"]["DSH_CLI"] == "node /opt/dsh/bin.js --flag"
@@ -341,8 +346,117 @@ def test_dsh_native_runner_defaults_to_plain_dsh_command(tmp_path: Path, monkeyp
     result = runner.run_native_provider(ctx, "maintenance prompt")
 
     assert json.loads(result) == {"action": "none", "reason": "ok"}
-    assert captured["cmd"] == ["dsh", "--profile", "headless"]
+    assert captured["cmd"][:3] == ["dsh", "--profile", "headless"]
+    assert captured["cmd"][3] == "--session-id"
     assert captured["input"] == "maintenance prompt"
+
+
+def test_dsh_native_runner_reuses_one_session_across_runs(tmp_path: Path) -> None:
+    runner = _load_runner()
+    commands = []
+
+    def fake_run_command(cmd, **_):
+        commands.append(cmd)
+        return '{"action":"none"}'
+
+    runner.run_command = fake_run_command
+    ctx = SimpleNamespace(
+        platform="dsh",
+        project_dir=tmp_path,
+        memsearch_dir=tmp_path / ".memsearch",
+        task_config=SimpleNamespace(model=""),
+    )
+
+    for _ in range(2):
+        runner.run_native_provider(ctx, "maintenance prompt")
+
+    ids = [cmd[cmd.index("--session-id") + 1] for cmd in commands]
+    assert ids[0] and ids[1] == ids[0], "the second run adopts the first run's session"
+    state = json.loads((tmp_path / ".memsearch" / runner.HEADLESS_SESSIONS_FILE).read_text(encoding="utf-8"))
+    assert state["maintenance"] == {"sessionId": ids[0], "turns": 2}
+
+
+def test_dsh_native_runner_rotates_after_maintenance_session_max_turns(tmp_path: Path) -> None:
+    runner = _load_runner()
+    commands = []
+
+    def fake_run_command(cmd, **_):
+        commands.append(cmd)
+        return '{"action":"none"}'
+
+    runner.run_command = fake_run_command
+    ctx = SimpleNamespace(
+        platform="dsh",
+        project_dir=tmp_path,
+        memsearch_dir=tmp_path / ".memsearch",
+        task_config=SimpleNamespace(model=""),
+    )
+    cfg = SimpleNamespace(
+        plugins=SimpleNamespace(dsh=SimpleNamespace(maintenance_session_id="", maintenance_session_max_turns=1)),
+    )
+
+    for _ in range(3):
+        runner.run_native_provider(ctx, "maintenance prompt", cfg)
+
+    ids = [cmd[cmd.index("--session-id") + 1] for cmd in commands]
+    assert len(set(ids)) == 3, "a limit of 1 rotates on every run"
+    state = json.loads((tmp_path / ".memsearch" / runner.HEADLESS_SESSIONS_FILE).read_text(encoding="utf-8"))
+    assert state["maintenance"] == {"sessionId": ids[2], "turns": 1}
+
+
+def test_dsh_native_runner_pins_maintenance_session_id_without_state(tmp_path: Path) -> None:
+    runner = _load_runner()
+    commands = []
+
+    def fake_run_command(cmd, **_):
+        commands.append(cmd)
+        return '{"action":"none"}'
+
+    runner.run_command = fake_run_command
+    ctx = SimpleNamespace(
+        platform="dsh",
+        project_dir=tmp_path,
+        memsearch_dir=tmp_path / ".memsearch",
+        task_config=SimpleNamespace(model=""),
+    )
+    cfg = SimpleNamespace(
+        plugins=SimpleNamespace(
+            dsh=SimpleNamespace(maintenance_session_id="session-fixed", maintenance_session_max_turns=1)
+        ),
+    )
+
+    for _ in range(2):
+        runner.run_native_provider(ctx, "maintenance prompt", cfg)
+
+    assert [cmd[cmd.index("--session-id") + 1] for cmd in commands] == ["session-fixed", "session-fixed"]
+    assert not (tmp_path / ".memsearch" / runner.HEADLESS_SESSIONS_FILE).exists(), (
+        "a pinned session is user-owned; no managed state"
+    )
+
+
+def test_dsh_native_runner_state_survives_a_corrupt_file(tmp_path: Path) -> None:
+    runner = _load_runner()
+    commands = []
+
+    def fake_run_command(cmd, **_):
+        commands.append(cmd)
+        return '{"action":"none"}'
+
+    runner.run_command = fake_run_command
+    memsearch_dir = tmp_path / ".memsearch"
+    memsearch_dir.mkdir()
+    (memsearch_dir / runner.HEADLESS_SESSIONS_FILE).write_text("{not json", encoding="utf-8")
+    ctx = SimpleNamespace(
+        platform="dsh",
+        project_dir=tmp_path,
+        memsearch_dir=memsearch_dir,
+        task_config=SimpleNamespace(model=""),
+    )
+
+    runner.run_native_provider(ctx, "maintenance prompt")
+
+    state = json.loads((memsearch_dir / runner.HEADLESS_SESSIONS_FILE).read_text(encoding="utf-8"))
+    assert state["maintenance"] == {"sessionId": commands[0][commands[0].index("--session-id") + 1], "turns": 1}
 
 
 def _pi_ctx(tmp_path: Path, model: str = ""):

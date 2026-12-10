@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 
-import { detectDshCmd, summarizeTurn, apply, resolveSummarizeMode, renderTurn, captureExists, writeCapture, memsearchDirFor, listSkillCandidates, resolveSkillInstallTarget, sanitizeSurrogates } from '../index.js'
+import { detectDshCmd, summarizeTurn, apply, resolveSummarizeMode, resolveHeadlessSessionOptions, renderTurn, captureExists, writeCapture, memsearchDirFor, listSkillCandidates, resolveSkillInstallTarget, sanitizeSurrogates } from '../index.js'
 
 async function withInjectionFixture(searchResults, assertion, oldCore = false, searchError = '', configs = {}, scenario = {}) {
   const root = fs.mkdtempSync(`${os.tmpdir()}/memsearch-inject-`)
@@ -669,6 +669,7 @@ test('summarizeHeadless: does not build a --patch overlay for the model', async 
   )
   fs.chmodSync(recorder, 0o755)
   const argvFile = `${tmp}/memsearch-dsh-argv-${process.pid}.txt`
+  const projectDir = fs.mkdtempSync(`${tmp}/memsearch-dsh-project-`)
   try {
     process.env.DSH_CLI = `sh ${recorder}`
     process.env.PATH = '/usr/bin:/bin'
@@ -681,7 +682,7 @@ test('summarizeHeadless: does not build a --patch overlay for the model', async 
     }
     const ctx = { logger: { warn: () => {} } }
     const render = '=== Turn 1 ===\n\n[User]: hi\n\n[Assistant]: hello'
-    const summary = await summarizeTurn(ctx, opts, render, process.cwd())
+    const summary = await summarizeTurn(ctx, opts, render, projectDir)
     assert.equal(summary, null, 'recorder exits 0 with no stdout -> null summary')
     const recorded = fs.readFileSync(argvFile, 'utf-8').trim().split('\n')
     assert.ok(
@@ -695,6 +696,7 @@ test('summarizeHeadless: does not build a --patch overlay for the model', async 
   } finally {
     try { fs.unlinkSync(recorder) } catch { /* cleanup */ }
     try { fs.unlinkSync(argvFile) } catch { /* cleanup */ }
+    fs.rmSync(projectDir, { recursive: true, force: true })
     delete process.env.MEMSEARCH_ARGV_FILE
     if (prevCli === undefined) delete process.env.DSH_CLI
     else process.env.DSH_CLI = prevCli
@@ -715,6 +717,7 @@ test('summarizeHeadless: child receives EOF on stdin and does not hang', async (
   const tmp = os.tmpdir()
   const recorder = `${tmp}/memsearch-dsh-stdin-eof-${process.pid}.mjs`
   const markerFile = `${tmp}/memsearch-dsh-stdin-eof-${process.pid}.txt`
+  const projectDir = fs.mkdtempSync(`${tmp}/memsearch-dsh-project-`)
   fs.writeFileSync(
     recorder,
     'import { writeFileSync } from "node:fs";\n' +
@@ -732,7 +735,7 @@ test('summarizeHeadless: child receives EOF on stdin and does not hang', async (
     const ctx = { logger: { warn: () => {} } }
     const render = '=== Turn 1 ===\n\n[User]: hi\n\n[Assistant]: hello'
     const started = Date.now()
-    const summary = await summarizeTurn(ctx, opts, render, process.cwd())
+    const summary = await summarizeTurn(ctx, opts, render, projectDir)
     const elapsed = Date.now() - started
     assert.equal(summary, null, 'recorder exits 0 with no stdout -> null summary')
     assert.ok(elapsed < 20000, `recorder should exit on stdin EOF, took ${elapsed}ms`)
@@ -740,6 +743,7 @@ test('summarizeHeadless: child receives EOF on stdin and does not hang', async (
   } finally {
     try { fs.unlinkSync(recorder) } catch { /* cleanup */ }
     try { fs.unlinkSync(markerFile) } catch { /* cleanup */ }
+    fs.rmSync(projectDir, { recursive: true, force: true })
     if (prevCli === undefined) delete process.env.DSH_CLI
     else process.env.DSH_CLI = prevCli
     process.env.PATH = prevPath
@@ -768,9 +772,9 @@ test('summarizeHeadless: preserves split UTF-8 stdout and Unicode stderr', async
     const opts = { summarizeMode: 'dsh-headless', agentName: 'X' }
     const ctx = { logger: { warn: () => {} } }
     process.env.MEMSEARCH_TEST_CHILD_MODE = 'ok'
-    assert.equal(await summarizeTurn(ctx, opts, 'render', process.cwd()), '摘要 × 😀')
+    assert.equal(await summarizeTurn(ctx, opts, 'render', root), '摘要 × 😀')
     process.env.MEMSEARCH_TEST_CHILD_MODE = 'fail'
-    await assert.rejects(summarizeTurn(ctx, opts, 'render', process.cwd()), /ошибка 中文/)
+    await assert.rejects(summarizeTurn(ctx, opts, 'render', root), /ошибка 中文/)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
     delete process.env.MEMSEARCH_TEST_CHILD_MODE
@@ -803,7 +807,7 @@ test('summarizeHeadless: timeout reaps the child process group before rejecting'
     process.env.PATH = '/usr/bin:/bin'
     const opts = { summarizeMode: 'dsh-headless', agentName: 'X', summarizeTimeoutMs: 200 }
     const ctx = { logger: { warn: () => {} } }
-    await assert.rejects(summarizeTurn(ctx, opts, 'render', process.cwd()), /timed out/)
+    await assert.rejects(summarizeTurn(ctx, opts, 'render', root), /timed out/)
     const pids = JSON.parse(fs.readFileSync(pidFile, 'utf-8'))
     for (let attempt = 0; attempt < 40 && pids.some(isAlive); attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 25))
@@ -830,6 +834,160 @@ test('summarizeHeadless: spawn errors reject without a timeout race', async () =
     if (prevCli === undefined) delete process.env.DSH_CLI
     else process.env.DSH_CLI = prevCli
     process.env.PATH = prevPath
+  }
+})
+
+// Session reuse (memsearch#871): a recorder CLI captures `--session-id` per
+// run; the shared state file in <projectDir>/.memsearch tracks the managed id.
+const sessionReuseRender = '=== Turn 1 ===\n\n[User]: hi\n\n[Assistant]: hello'
+
+async function withSessionRecorder(projectDir, opts, runs) {
+  const prevCli = process.env.DSH_CLI
+  const prevPath = process.env.PATH
+  const prevDshSummarize = process.env.MEMSEARCH_DSH_SUMMARIZE
+  const prevMemsearchDir = process.env.MEMSEARCH_DIR
+  const root = fs.mkdtempSync(`${os.tmpdir()}/memsearch-dsh-session-`)
+  const recorder = `${root}/argv-recorder.sh`
+  fs.writeFileSync(recorder, '#!/bin/sh\nprintf "%s\\n" "$@" > "$MEMSEARCH_ARGV_FILE"\nexit 0\n', 'utf-8')
+  fs.chmodSync(recorder, 0o755)
+  const argvFiles = runs.map((run) => `${root}/argv-${run}.txt`)
+  const ctx = { logger: { warn: () => {} } }
+  try {
+    process.env.DSH_CLI = `sh ${recorder}`
+    process.env.PATH = '/usr/bin:/bin'
+    delete process.env.MEMSEARCH_DIR
+    for (let index = 0; index < runs.length; index += 1) {
+      process.env.MEMSEARCH_ARGV_FILE = argvFiles[index]
+      await summarizeTurn(ctx, { summarizeMode: 'dsh-headless', agentName: 'X', ...opts }, sessionReuseRender, projectDir)
+    }
+    delete process.env.MEMSEARCH_ARGV_FILE
+    return argvFiles.map((file) => fs.readFileSync(file, 'utf-8').trim().split('\n'))
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+    delete process.env.MEMSEARCH_ARGV_FILE
+    if (prevCli === undefined) delete process.env.DSH_CLI
+    else process.env.DSH_CLI = prevCli
+    process.env.PATH = prevPath
+    if (prevDshSummarize === undefined) delete process.env.MEMSEARCH_DSH_SUMMARIZE
+    else process.env.MEMSEARCH_DSH_SUMMARIZE = prevDshSummarize
+    if (prevMemsearchDir === undefined) delete process.env.MEMSEARCH_DIR
+    else process.env.MEMSEARCH_DIR = prevMemsearchDir
+  }
+}
+
+function sessionIdFromArgv(argv) {
+  const index = argv.indexOf('--session-id')
+  return index >= 0 ? argv[index + 1] : null
+}
+
+test('summarizeHeadless: reuses one managed session id across turns and records its use', async () => {
+  const projectDir = fs.mkdtempSync(`${os.tmpdir()}/memsearch-dsh-managed-`)
+  try {
+    const [first, second] = await withSessionRecorder(projectDir, {}, ['a', 'b'])
+    const firstId = sessionIdFromArgv(first)
+    const secondId = sessionIdFromArgv(second)
+    assert.ok(firstId && secondId, 'every run passes --session-id')
+    assert.equal(secondId, firstId, 'the second run adopts the first run\'s session')
+    const state = JSON.parse(fs.readFileSync(`${projectDir}/.memsearch/dsh-headless-sessions.json`, 'utf-8'))
+    assert.equal(state.summarize.sessionId, firstId)
+    assert.equal(state.summarize.turns, 2)
+  } finally {
+    fs.rmSync(projectDir, { recursive: true, force: true })
+  }
+})
+
+test('summarizeHeadless: rotates the managed session id after summarizeSessionMaxTurns uses', async () => {
+  const projectDir = fs.mkdtempSync(`${os.tmpdir()}/memsearch-dsh-rotate-`)
+  try {
+    const [first, second, third] = await withSessionRecorder(projectDir, { summarizeSessionMaxTurns: 1 }, ['a', 'b', 'c'])
+    const ids = [first, second, third].map(sessionIdFromArgv)
+    assert.ok(ids.every(Boolean), 'every run passes --session-id')
+    assert.notEqual(ids[1], ids[0], 'the limit of 1 rotates on the second run')
+    assert.notEqual(ids[2], ids[1], 'every later run gets a fresh session')
+    const state = JSON.parse(fs.readFileSync(`${projectDir}/.memsearch/dsh-headless-sessions.json`, 'utf-8'))
+    assert.equal(state.summarize.sessionId, ids[2])
+    assert.equal(state.summarize.turns, 1, 'the counter resets with the fresh session')
+  } finally {
+    fs.rmSync(projectDir, { recursive: true, force: true })
+  }
+})
+
+test('summarizeHeadless: a pinned summarizeSessionId wins and never rotates or writes state', async () => {
+  const projectDir = fs.mkdtempSync(`${os.tmpdir()}/memsearch-dsh-pinned-`)
+  try {
+    const [first, second] = await withSessionRecorder(projectDir, { summarizeSessionId: 'session-fixed' }, ['a', 'b'])
+    assert.deepEqual(sessionIdFromArgv(first), 'session-fixed')
+    assert.deepEqual(sessionIdFromArgv(second), 'session-fixed')
+    assert.equal(fs.existsSync(`${projectDir}/.memsearch/dsh-headless-sessions.json`), false, 'a pinned session is user-owned; no managed state')
+  } finally {
+    fs.rmSync(projectDir, { recursive: true, force: true })
+  }
+})
+
+test('summarizeHeadless: summarizeSessionMaxTurns 0 reuses one session forever', async () => {
+  const projectDir = fs.mkdtempSync(`${os.tmpdir()}/memsearch-dsh-unlimited-`)
+  try {
+    const [first, second] = await withSessionRecorder(projectDir, { summarizeSessionMaxTurns: 0 }, ['a', 'b'])
+    const ids = [first, second].map(sessionIdFromArgv)
+    assert.equal(ids[1], ids[0], '0 = unlimited reuse')
+    const state = JSON.parse(fs.readFileSync(`${projectDir}/.memsearch/dsh-headless-sessions.json`, 'utf-8'))
+    assert.equal(state.summarize.turns, 2)
+  } finally {
+    fs.rmSync(projectDir, { recursive: true, force: true })
+  }
+})
+
+test('resolveHeadlessSessionOptions: patch config wins; memsearch config is the fallback; invalid values use defaults', async () => {
+  const root = fs.mkdtempSync(`${os.tmpdir()}/memsearch-dsh-sessionopts-`)
+  const callLog = `${root}/config-calls.txt`
+  const fake = `${root}/fake-memsearch.mjs`
+  // argv: <node> fake config get <key> — print the configured value, if any.
+  fs.writeFileSync(
+    fake,
+    'import fs from "node:fs";\n' +
+      'const key = process.argv[4];\n' +
+      'fs.appendFileSync(process.env.FAKE_CONFIG_LOG, key + "\\n");\n' +
+      'const values = JSON.parse(process.env.FAKE_CONFIG_VALUES || "{}");\n' +
+      'if (key in values) process.stdout.write(String(values[key]));\n',
+    'utf-8',
+  )
+  const memsearchCmd = [process.execPath, fake]
+  try {
+    // Patch config wins without consulting memsearch config.
+    process.env.FAKE_CONFIG_LOG = callLog
+    process.env.FAKE_CONFIG_VALUES = JSON.stringify({
+      'plugins.dsh.summarize.session_id': 'session-from-config',
+      'plugins.dsh.summarize.session_max_turns': 12,
+    })
+    fs.rmSync(callLog, { force: true })
+    const pinned = resolveHeadlessSessionOptions(
+      { summarizeSessionId: ' session-pinned ', summarizeSessionMaxTurns: 7 },
+      memsearchCmd,
+    )
+    assert.deepEqual(pinned, { summarizeSessionId: 'session-pinned', summarizeSessionMaxTurns: 7 })
+    assert.equal(fs.existsSync(callLog), false, 'an explicit patch pin skips the memsearch config reads')
+
+    // Memsearch config fallback when no patch config is set.
+    const fromConfig = resolveHeadlessSessionOptions({}, memsearchCmd)
+    assert.equal(fromConfig.summarizeSessionId, 'session-from-config')
+    assert.equal(fromConfig.summarizeSessionMaxTurns, 12)
+
+    // A non-numeric limit is ignored (the default rotation bound applies).
+    process.env.FAKE_CONFIG_VALUES = JSON.stringify({
+      'plugins.dsh.summarize.session_id': 'session-from-config',
+      'plugins.dsh.summarize.session_max_turns': 'not-a-number',
+    })
+    const garbage = resolveHeadlessSessionOptions({}, memsearchCmd)
+    assert.equal(garbage.summarizeSessionId, 'session-from-config')
+    assert.equal(garbage.summarizeSessionMaxTurns, undefined)
+
+    const unreachable = resolveHeadlessSessionOptions({}, [process.execPath, `${root}/definitely-missing`])
+    assert.equal(unreachable.summarizeSessionId, undefined)
+    assert.equal(unreachable.summarizeSessionMaxTurns, undefined)
+  } finally {
+    delete process.env.FAKE_CONFIG_LOG
+    delete process.env.FAKE_CONFIG_VALUES
+    fs.rmSync(root, { recursive: true, force: true })
   }
 })
 

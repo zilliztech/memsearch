@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import sys
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -92,7 +93,10 @@ def test_dsh_custom_command_preserves_paths(native_cli, tmp_path, monkeypatch, i
     assert json.loads(runner.run_native_provider(ctx, "custom invocation"))["action"] == "none"
     received = json.loads(report.read_text(encoding="utf-8"))
     assert received["prompt"] == "custom invocation"
-    assert received["args"] == ["--profile", "headless"]
+    # Reused session (memsearch#871): a managed --session-id rides along.
+    assert received["args"][:3] == ["--profile", "headless", "--session-id"]
+    assert len(received["args"]) == 4
+    uuid.UUID(received["args"][3])
 
 
 @pytest.mark.parametrize(
@@ -116,7 +120,10 @@ def test_dsh_windows_command_does_not_unescape_backslashes(monkeypatch, tmp_path
     monkeypatch.setattr(runner, "run_command", capture)
     ctx = SimpleNamespace(platform="dsh", project_dir=tmp_path, task_config=SimpleNamespace(model=""))
     runner.run_native_provider(ctx, "prompt")
-    assert captured == [[*expected, "--profile", "headless"]]
+    assert len(captured) == 1
+    argv = captured[0]
+    assert argv[:-1] == [*expected, "--profile", "headless", "--session-id"]
+    uuid.UUID(argv[-1])  # the trailing managed session id is a UUID
 
 
 def test_missing_native_cli_preserves_memory_and_allows_retry(tmp_path, monkeypatch, capsys):

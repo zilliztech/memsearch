@@ -615,6 +615,46 @@ def test_plugins_config_keeps_existing_positional_arguments():
     assert cfg.workbuddy is not openclaw
 
 
+def test_dsh_config_headless_session_defaults():
+    """[plugins.dsh] gains headless-session reuse knobs (memsearch#871)."""
+    from memsearch.config import PluginDshConfig
+
+    cfg = PluginDshConfig()
+    assert cfg.summarize.session_id == ""
+    assert cfg.summarize.session_max_turns == 50
+    assert cfg.maintenance_session_id == ""
+    assert cfg.maintenance_session_max_turns == 50
+    # The shared default stays untouched for the other platforms.
+    assert not hasattr(PluginsConfig().claude_code.summarize, "session_id")
+
+
+def test_dsh_config_headless_session_toml_roundtrip(tmp_path, monkeypatch):
+    """Session knobs parse from TOML and set_config_value converts the limits."""
+    from memsearch.config import resolve_config, set_config_value
+
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", tmp_path / "global.toml")
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", tmp_path / "nope.toml")
+    set_config_value("plugins.dsh.summarize.session_id", "session-pinned")
+    set_config_value("plugins.dsh.summarize.session_max_turns", "12")
+    set_config_value("plugins.dsh.maintenance_session_id", "maint-pinned")
+    set_config_value("plugins.dsh.maintenance_session_max_turns", "0")
+
+    cfg = resolve_config()
+    assert cfg.plugins.dsh.summarize.session_id == "session-pinned"
+    assert cfg.plugins.dsh.summarize.session_max_turns == 12
+    assert cfg.plugins.dsh.maintenance_session_id == "maint-pinned"
+    assert cfg.plugins.dsh.maintenance_session_max_turns == 0
+    assert get_config_value("plugins.dsh.summarize.session_id", cfg) == "session-pinned"
+
+    # An unknown key under [plugins.dsh] still warns instead of vanishing.
+    (tmp_path / "global.toml").write_text(
+        "[plugins.dsh]\nmaintenance_session_typo = 1\n",
+        encoding="utf-8",
+    )
+    with pytest.warns(UserWarning, match="maintenance_session_typo"):
+        resolve_config()
+
+
 def test_compact_config_new_fields():
     """CompactConfig should have base_url and api_key fields with empty defaults."""
     from memsearch.config import CompactConfig

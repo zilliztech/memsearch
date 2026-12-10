@@ -108,6 +108,8 @@ block (patch the `memsearch` row you inserted). All keys are optional.
 | `summarizeEnabled` | bool | `true` | Summarize turns before writing (on failure a short unavailable note is written, never a raw dump). |
 | `summarizeMode` | string | `auto` | Use `custom-llm` when `[plugins.dsh.summarize] provider` is set, or `dsh-headless` otherwise. Select either backend explicitly to pin it. |
 | `summarizeTimeoutMs` | integer | `30000` | Per-turn summary timeout in milliseconds, for both backends. For slower models, set e.g. `120000`; later summaries wait in the queue. Accepts 1–2147483647; other values use the default. |
+| `summarizeSessionId` | string | unset | Pin the persisted dsh-headless session all summarize jobs reuse (`--session-id`). Unset = one plugin-managed session per project. Only affects `dsh-headless`; memsearch config fallback: `[plugins.dsh.summarize] session_id`. See [Headless session reuse](#headless-session-reuse). |
+| `summarizeSessionMaxTurns` | integer | `50` | Summarize jobs per reused headless session before the plugin starts a fresh one (bounds context growth). `0` = reuse one session forever. Ignored while `summarizeSessionId` is pinned. Only affects `dsh-headless`; memsearch config fallback: `[plugins.dsh.summarize] session_max_turns`. |
 
 Everything else — provider/model, Milvus, collection, memory dir — comes from
 **memsearch config / environment**, exactly like the other platform plugins
@@ -148,6 +150,16 @@ agent, default), `model`, `min_interval_hours` (default 24), `input_dir`,
 and are **never installed automatically** — installing is a human step (see
 the `memory-to-skill` skill in the other platform plugins).
 
+Maintenance headless jobs reuse one dedicated session per project, the same
+way summarize jobs do (see [Headless session reuse](#headless-session-reuse)),
+with its own pin and rotation limit in memsearch config:
+
+```toml
+[plugins.dsh]
+maintenance_session_id = ""          # pin the reused maintenance session (no rotation)
+maintenance_session_max_turns = 50   # maintenance jobs per session; 0 = unlimited
+```
+
 Example override layer (add this to the profile's own `cordis.patch.yml`):
 
 ```yaml
@@ -155,6 +167,30 @@ Example override layer (add this to the profile's own `cordis.patch.yml`):
   config:
     summarizeMode: dsh-headless   # pin the headless backend (default is auto)
 ```
+
+### Headless session reuse
+
+`dsh --profile headless` persists every run as its own session, and the
+sessions are created outside any workspace, so they pile up in the sidebar's
+"Ungrouped" group — one more session per captured turn and per maintenance
+task (see upstream issue #871). Both headless job kinds therefore pass
+`--session-id` and reuse one persisted session per project:
+
+- **Summarize** (capture of finished turns) shares one `summarize` session.
+- **Maintenance** (PROJECT.md / USER.md / skill distillation) shares its own
+  `maintenance` session, independent of summarize.
+
+A reused session is adopted with the project's durable cwd, so it groups like
+a normal project session instead of landing in "Ungrouped". A pinned session
+(see the config table and the maintenance keys above) is used verbatim and
+never rotates. Without a pin, the plugin manages the session id and rotates
+it after `summarizeSessionMaxTurns` / `maintenance_session_max_turns` jobs so
+a single session's context cannot grow without bound; the current id and use
+count live in `<project>/.memsearch/dsh-headless-sessions.json` (or the
+`MEMSEARCH_DIR` scope). Deleting that file simply starts a fresh session on
+the next job. Requires a dsh CLI that supports `--session-id` (verified on
+DSH 0.2.2-rc.3); older CLIs fail visibly and the job writes its usual
+unavailable note.
 
 ### Summarization modes
 
@@ -172,8 +208,10 @@ a direct LLM call; configure nothing and you get a headless agent.
   This means the plugin behaves like the other four: **configure a provider
   → direct LLM; configure nothing → headless**.
 - **`dsh-headless`** — boots a one-shot DSH headless agent
-  (`dsh --profile headless "<summarize task>"`) to write the notes, mirroring
-  how the other plugins reuse their own agent's headless mode. The sub-agent
+  (`dsh --profile headless --session-id <id> "<summarize task>"`) to write
+  the notes, mirroring how the other plugins reuse their own agent's headless
+  mode. All jobs reuse one persisted session per project (see
+  [Headless session reuse](#headless-session-reuse)). The sub-agent
   uses the deployment's `agent-default-model` — the user layer of
   `~/.dsh/settings.yaml` (the same
   selection the Web UI model settings write) wins over any patch, so **the
