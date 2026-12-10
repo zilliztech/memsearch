@@ -36,4 +36,15 @@
         #       -> 'custom-llm'   reuse memsearch [llm.providers.*] (lightweight
         #                          direct LLM call; provider/model from
         #                          [plugins.dsh.summarize] in memsearch config)
+        #   summarizeSessionId (string, default unset) — pin the persisted dsh
+        #       headless session all summarize jobs reuse (--session-id).
+        #       Unset = a plugin-managed session per project. Only applies to
+        #       dsh-headless. Memsearch config fallback:
+        #       [plugins.dsh.summarize] session_id.
+        #   summarizeSessionMaxTurns (integer, default 50) — summarize jobs per
+        #       reused headless session before the plugin starts a fresh one
+        #       (bounds context growth). 0 = reuse one session forever.
+        #       Ignored when summarizeSessionId is pinned. Only applies to
+        #       dsh-headless. Memsearch config fallback:
+        #       [plugins.dsh.summarize] session_max_turns.
         {}

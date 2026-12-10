@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 DEFAULT_NATIVE_MODELS = {
@@ -124,6 +125,102 @@ def split_command_line(command_line: str) -> list[str]:
 
 
 _CLAUDE_SAFE_MODE_ARGS: list[str] | None = None
+
+
+# ---------------------------------------------------------------------------
+# Reused headless sessions (memsearch#871)
+# ---------------------------------------------------------------------------
+
+HEADLESS_SESSIONS_FILE = "dsh-headless-sessions.json"
+DEFAULT_HEADLESS_SESSION_MAX_TURNS = 50
+
+
+def _headless_session_state_path(memsearch_dir) -> Path:
+    """State file shared with the JS plugin (kind keys: summarize / maintenance)."""
+    return Path(memsearch_dir) / HEADLESS_SESSIONS_FILE
+
+
+def _read_headless_session(memsearch_dir, kind: str) -> tuple[str, int] | None:
+    """Read one kind's `{sessionId, turns}` entry; None when absent or malformed."""
+    try:
+        entry = json.loads(_headless_session_state_path(memsearch_dir).read_text(encoding="utf-8")).get(kind)
+    except (OSError, ValueError, AttributeError):
+        return None  # missing file, corrupt JSON, or non-document root
+    if not isinstance(entry, dict):
+        return None
+    session_id = entry.get("sessionId")
+    turns = entry.get("turns")
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    if not isinstance(turns, int) or isinstance(turns, bool) or turns < 0:
+        return None
+    return session_id, turns
+
+
+def _write_headless_session(memsearch_dir, kind: str, session_id: str, turns: int) -> bool:
+    """Merge-write one kind's entry (tmp + rename, so readers never see a partial file)."""
+    path = _headless_session_state_path(memsearch_dir)
+    tmp: Path | None = None
+    try:
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(state, dict):
+                state = {}
+        except (OSError, ValueError):
+            state = {}
+        state["version"] = 1
+        state[kind] = {"sessionId": session_id, "turns": turns}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+        tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        tmp.replace(path)
+        return True
+    except OSError:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+        return False
+
+
+def _dsh_headless_session_config(cfg) -> tuple[str, int]:
+    """`[plugins.dsh]` maintenance session pin and rotation limit (defaults when unset)."""
+    platform_cfg = getattr(getattr(cfg, "plugins", None), "dsh", None)
+    pinned = str(getattr(platform_cfg, "maintenance_session_id", "") or "").strip()
+    max_turns = getattr(platform_cfg, "maintenance_session_max_turns", DEFAULT_HEADLESS_SESSION_MAX_TURNS)
+    if not isinstance(max_turns, int) or isinstance(max_turns, bool) or max_turns < 0:
+        max_turns = DEFAULT_HEADLESS_SESSION_MAX_TURNS
+    return pinned, max_turns
+
+
+def _claim_dsh_headless_session(ctx, cfg) -> tuple[str, bool, Path | None, int]:
+    """Resolve the `--session-id` for one maintenance job.
+
+    Returns `(session_id, pinned, memsearch_dir, max_turns)`. A pinned
+    `maintenance_session_id` is used verbatim (the user owns that session; no
+    rotation and no state writes). Otherwise the plugin-managed id from the
+    shared state file is reused until `maintenance_session_max_turns` uses,
+    then rotated to a fresh id so context growth stays bounded.
+    """
+    pinned, max_turns = _dsh_headless_session_config(cfg)
+    if pinned:
+        return pinned, True, None, max_turns
+    memsearch_dir = getattr(ctx, "memsearch_dir", None) or Path(ctx.project_dir) / ".memsearch"
+    state = _read_headless_session(memsearch_dir, "maintenance")
+    if state and (max_turns == 0 or state[1] < max_turns):
+        return state[0], False, memsearch_dir, max_turns
+    return str(uuid.uuid4()), False, memsearch_dir, max_turns
+
+
+def _record_dsh_headless_session_use(session) -> None:
+    """Count one completed job against its session (best-effort: an unwritable
+    state file just degrades reuse to one session per turn until it becomes
+    writable; the jobs themselves are unaffected)."""
+    session_id, pinned, memsearch_dir, _max_turns = session
+    if pinned or memsearch_dir is None:
+        return
+    state = _read_headless_session(memsearch_dir, "maintenance")
+    turns = state[1] + 1 if state and state[0] == session_id else 1
+    _write_headless_session(memsearch_dir, "maintenance", session_id, turns)
 
 
 def claude_safe_mode_args() -> list[str]:
@@ -288,7 +385,7 @@ def apply_plugin_prompt_defaults(cfg) -> None:
             setattr(cfg.prompts, task, str(prompt_file))
 
 
-def run_native_provider(ctx, prompt: str) -> str:
+def run_native_provider(ctx, prompt: str, cfg=None) -> str:
     model = ctx.task_config.model or DEFAULT_NATIVE_MODELS.get(ctx.platform, "")
     env = {**os.environ, "MEMSEARCH_NO_WATCH": "1"}
 
@@ -379,12 +476,17 @@ def run_native_provider(ctx, prompt: str) -> str:
         command = split_command_line(cli)
         if not command:
             raise ValueError("DSH_CLI must name an executable")
-        cmd = [*command, "--profile", "headless"]
+        # Reuse one dedicated session instead of spawning a new persisted
+        # session per task (memsearch#871): a user-pinned id wins, otherwise a
+        # plugin-managed id rotates after maintenance_session_max_turns uses.
+        session_id, pinned, session_memsearch_dir, session_max_turns = _claim_dsh_headless_session(ctx, cfg)
+        cmd = [*command, "--profile", "headless", "--session-id", session_id]
         if model:
             cmd += ["--patch", f"agent-default-model={{model:{model}}}"]
         env["MEMSEARCH_DSH_SUMMARIZE"] = "1"  # keep the plugin inert inside the sub-agent
         env["MEMSEARCH_DISABLE"] = "1"
         out = run_command(cmd, env=env, cwd=ctx.project_dir, timeout=DSH_MAINTENANCE_TIMEOUT_SECONDS, input_text=prompt)
+        _record_dsh_headless_session_use((session_id, pinned, session_memsearch_dir, session_max_turns))
         return extract_task_json_output(out)
 
     if ctx.platform == "pi":
@@ -422,7 +524,9 @@ def run_maintenance(platform, project_dir, memsearch_dir, cfg, *, native_runner=
     def llm_runner(ctx, prompt: str) -> str:
         provider_name = (ctx.task_config.provider or "native").strip()
         if provider_name in {"", "native"}:
-            return (native_runner or run_native_provider)(ctx, prompt)
+            if native_runner is not None:
+                return native_runner(ctx, prompt)
+            return run_native_provider(ctx, prompt, cfg)
         return run_task_llm(ctx, prompt, cfg)
 
     results = run_due_tasks(

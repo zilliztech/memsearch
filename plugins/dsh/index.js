@@ -27,7 +27,7 @@
  */
 
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { commandForSkill, detectPythonCmd, execCommand, execCommandSync, findExecutable, killProcessTree, parseCommand, spawnCommand } from './runtime.js'
 import {
   appendFileSync,
@@ -36,6 +36,7 @@ import {
   readFileSync,
   realpathSync,
   readdirSync,
+  renameSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
@@ -997,6 +998,123 @@ function dependencyError(message) {
   return error
 }
 
+// ---------------------------------------------------------------------------
+// Headless session reuse (see README "Headless session reuse")
+// ---------------------------------------------------------------------------
+
+/** Default headless jobs per reused session before the id rotates. */
+const HEADLESS_SESSION_MAX_TURNS = 50
+
+/** State file for reused headless sessions, inside the project memory dir. */
+function headlessSessionStatePath(memsearchDir) {
+  return join(memsearchDir, 'dsh-headless-sessions.json')
+}
+
+/**
+ * Read one kind's `{sessionId, turns}` entry. Returns null when the file is
+ * missing, corrupt, or the entry is malformed — a fresh session then starts.
+ * The same document also carries the maintenance runner's entry (kind keys:
+ * `summarize` / `maintenance`), so one file covers both headless job kinds.
+ */
+function readHeadlessSessionState(memsearchDir, kind) {
+  try {
+    const parsed = JSON.parse(readFileSync(headlessSessionStatePath(memsearchDir), 'utf-8'))
+    const entry = parsed?.[kind]
+    if (
+      entry && typeof entry === 'object'
+      && typeof entry.sessionId === 'string' && entry.sessionId
+      && Number.isSafeInteger(entry.turns) && entry.turns >= 0
+    ) return { sessionId: entry.sessionId, turns: entry.turns }
+  } catch { /* missing or corrupt state — start a fresh session */ }
+  return null
+}
+
+/**
+ * Merge-write one kind's entry atomically (tmp + rename, so concurrent
+ * readers never see a partial document). Returns false when the memory dir
+ * is not writable; callers degrade to one session per turn.
+ */
+function writeHeadlessSessionState(memsearchDir, kind, sessionId, turns) {
+  let state = {}
+  try {
+    const parsed = JSON.parse(readFileSync(headlessSessionStatePath(memsearchDir), 'utf-8'))
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) state = parsed
+  } catch { /* start from an empty document */ }
+  state.version = 1
+  state[kind] = { sessionId, turns }
+  try {
+    mkdirSync(memsearchDir, { recursive: true })
+    const target = headlessSessionStatePath(memsearchDir)
+    const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`
+    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf-8')
+    renameSync(tmp, target)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Coerce a configured rotation limit; non-integer or negative → default. */
+function normalizeHeadlessSessionMaxTurns(maxTurns) {
+  return Number.isInteger(maxTurns) && maxTurns >= 0 ? maxTurns : HEADLESS_SESSION_MAX_TURNS
+}
+
+/**
+ * Resolve the `--session-id` for one headless job (`kind`: `summarize` or
+ * `maintenance`). A pinned id (user config) is used verbatim — the user owns
+ * that session, so no rotation and no state writes. Otherwise the
+ * plugin-managed id from the shared state file is reused until `maxTurns`
+ * uses, then rotated to a fresh id so context growth stays bounded.
+ * @returns `{ id, pinned }`.
+ */
+function resolveHeadlessSession(memsearchDir, kind, pinnedId, maxTurns) {
+  if (pinnedId) return { id: pinnedId, pinned: true }
+  const limit = normalizeHeadlessSessionMaxTurns(maxTurns)
+  const state = readHeadlessSessionState(memsearchDir, kind)
+  if (state && (limit === 0 || state.turns < limit)) return { id: state.sessionId, pinned: false }
+  return { id: randomUUID(), pinned: false }
+}
+
+/**
+ * Count one spawned job against its session (best-effort: an unwritable
+ * state file just degrades reuse to one session per turn until it becomes
+ * writable; the jobs themselves are unaffected).
+ */
+function recordHeadlessSessionUse(memsearchDir, kind, session) {
+  if (session.pinned) return
+  const state = readHeadlessSessionState(memsearchDir, kind)
+  const turns = state && state.sessionId === session.id ? state.turns + 1 : 1
+  writeHeadlessSessionState(memsearchDir, kind, session.id, turns)
+}
+
+/**
+ * Resolve the headless-session knobs for `apply()`.
+ *
+ * Patch config wins (the DSH-specific channel); memsearch config
+ * (`[plugins.dsh.summarize] session_id` / `session_max_turns`) is the
+ * fallback so users can keep every summarize knob in `~/.memsearch/config.toml`.
+ * Invalid values fall through to the defaults (reuse on, rotate at 50).
+ * @returns `{ summarizeSessionId, summarizeSessionMaxTurns }` (id undefined
+ *   when unpinned, so plugin-managed reuse applies).
+ */
+function resolveHeadlessSessionOptions(config, memsearchCmd) {
+  const resolved = {}
+  if (typeof config.summarizeSessionId === 'string' && config.summarizeSessionId.trim()) {
+    resolved.summarizeSessionId = config.summarizeSessionId.trim()
+  } else {
+    const pin = readMemsearchConfigValue(memsearchCmd, 'plugins.dsh.summarize.session_id')
+    if (pin.ok && pin.value) resolved.summarizeSessionId = pin.value.trim()
+  }
+  if (Number.isInteger(config.summarizeSessionMaxTurns) && config.summarizeSessionMaxTurns >= 0) {
+    resolved.summarizeSessionMaxTurns = config.summarizeSessionMaxTurns
+  } else {
+    const limit = readMemsearchConfigValue(memsearchCmd, 'plugins.dsh.summarize.session_max_turns')
+    const parsed = limit.ok && limit.value !== null ? Number.parseInt(limit.value, 10) : NaN
+    if (Number.isInteger(parsed) && parsed >= 0) resolved.summarizeSessionMaxTurns = parsed
+  }
+  return resolved
+}
+
 /**
  * Summarize one rendered turn by booting a one-shot DSH headless agent
  * (`dsh --profile headless`), mirroring how the Claude Code / Codex / OpenCode
@@ -1018,6 +1136,13 @@ function dependencyError(message) {
  * This plugin checks that flag in `apply()` and, when set, skips capture,
  * injection, and skill registration — so the summarizer's own session never
  * gets re-captured and re-summarized in an infinite loop.
+ *
+ * Session reuse (memsearch#871): every job passes `--session-id` so all
+ * summarize runs land in one persisted session per project instead of
+ * spawning a new one per turn. A pinned `opts.summarizeSessionId` is used
+ * verbatim; otherwise a plugin-managed id (state in
+ * `<memsearchDir>/dsh-headless-sessions.json`) rotates after
+ * `opts.summarizeSessionMaxTurns` uses (default 50, 0 = unlimited).
  */
 function summarizeHeadless(ctx, opts, render, projectDir) {
   const dshCmd = detectDshCmd()
@@ -1034,10 +1159,14 @@ function summarizeHeadless(ctx, opts, render, projectDir) {
     }
     const task = `${systemPrompt}\n\nTranscript:\n${sanitizeSurrogates(render)}`
 
+    // Reuse one persisted session for all summarize jobs (memsearch#871).
+    const memsearchDir = memsearchDirFor(projectDir)
+    const session = resolveHeadlessSession(memsearchDir, 'summarize', opts.summarizeSessionId, opts.summarizeSessionMaxTurns)
+
     // Windows command launchers have a small command-line limit; the public
     // headless stdin interface also keeps transcript text out of shell parsing.
     const useStdin = process.platform === 'win32'
-    const args = ['--profile', 'headless', ...(useStdin ? [] : [task])]
+    const args = ['--profile', 'headless', '--session-id', session.id, ...(useStdin ? [] : [task])]
 
     const child = spawnCommand(dshCmd, args, {
       cwd: projectDir,
@@ -1046,6 +1175,16 @@ function summarizeHeadless(ctx, opts, render, projectDir) {
       // collectSummarizerChild writes and closes piped input immediately.
       stdio: [useStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     })
+    // Recorded only after the OS-level spawn succeeded: a job that never
+    // started must not consume one of the session's turns. Timeout and
+    // non-zero exits still count — dsh persists the session either way.
+    recordHeadlessSessionUse(memsearchDir, 'summarize', session)
+    if (!session.pinned) {
+      const durable = readHeadlessSessionState(memsearchDir, 'summarize')
+      if (!durable || durable.sessionId !== session.id) {
+        ctx.logger?.warn?.('[memsearch] could not persist the headless summarize session state; summarize jobs fall back to one session per turn')
+      }
+    }
     return collectSummarizerChild(child, {
       input: useStdin ? task : undefined,
       timeoutMs: opts.summarizeTimeoutMs ?? SUMMARIZE_TIMEOUT_MS,
@@ -1248,6 +1387,15 @@ export function apply(ctx, config = {}) {
   opts.summarizeMode = resolvedSummarize.mode
   if (resolvedSummarize.provider) opts.summarizeProvider = resolvedSummarize.provider
   if (resolvedSummarize.model) opts.summarizeModel = resolvedSummarize.model
+  // Headless session reuse (see README "Headless session reuse"): keep every
+  // dsh-headless summarize job in one persisted session per project instead
+  // of a new session per turn. Patch config wins; memsearch config
+  // (`[plugins.dsh.summarize] session_id` / `session_max_turns`) is the
+  // fallback. Only consulted when the resolved backend is dsh-headless —
+  // the custom-llm route never boots a DSH session.
+  if (opts.summarizeMode === 'dsh-headless') {
+    Object.assign(opts, resolveHeadlessSessionOptions(config, memsearchCmd))
+  }
   // Everything below comes from memsearch config / environment, mirroring the
   // other platform plugins (no per-plugin config fields):
   //   - memory dir:   MEMSEARCH_DIR env (explicit → global scope), else <project>/.memsearch
@@ -1476,6 +1624,15 @@ export { runMaintenance }
 
 /** Memory dir for a project (MEMSEARCH_DIR env override, else <project>/.memsearch). */
 export { memsearchDirFor }
+
+/** Read/write the shared headless-session state (one document, both job kinds). */
+export { readHeadlessSessionState, writeHeadlessSessionState }
+
+/** Resolve one headless job's `--session-id` (pin wins; managed ids rotate). */
+export { resolveHeadlessSession }
+
+/** Resolve the headless-session knobs from patch config + memsearch config. */
+export { resolveHeadlessSessionOptions }
 
 /** Read skill candidates from the `.memsearch/skill-candidates` directory. */
 export { listSkillCandidates }

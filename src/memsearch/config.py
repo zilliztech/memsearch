@@ -38,6 +38,8 @@ _INT_FIELDS = {
     "recover_turns",
     "min_interval_ms",
     "max_input_chars",
+    "session_max_turns",
+    "maintenance_session_max_turns",
 }
 _BOOL_FIELDS = {"enabled", "context_injection"}
 _LIST_FIELDS = {"paths", "ignore_files", "exclude"}
@@ -228,6 +230,32 @@ class PluginPiSummarizeConfig(PluginSummarizeConfig):
 
 
 @dataclass
+class PluginDshSummarizeConfig(PluginSummarizeConfig):
+    """DSH summarization settings.
+
+    The session knobs only affect the ``dsh-headless`` backend: headless
+    summarize jobs reuse one persisted session per project instead of
+    spawning a new one per turn (see ``plugins/dsh/README.md``).
+    """
+
+    session_id: str = ""  # pin the reused headless session id (no rotation when set)
+    session_max_turns: int = 50  # jobs per reused session before rotation; 0 = unlimited
+
+
+@dataclass
+class PluginDshConfig(PluginPlatformConfig):
+    """Runtime knobs for the DSH plugin (``[plugins.dsh]``).
+
+    The maintenance session knobs give the headless maintenance runner its own
+    reused session, independent of the summarize session.
+    """
+
+    summarize: PluginDshSummarizeConfig = field(default_factory=PluginDshSummarizeConfig)
+    maintenance_session_id: str = ""  # pin the reused headless maintenance session id
+    maintenance_session_max_turns: int = 50  # jobs per reused maintenance session; 0 = unlimited
+
+
+@dataclass
 class PluginPiConfig(PluginPlatformConfig):
     """Runtime knobs for the Pi extension (``[plugins.pi]``).
 
@@ -245,7 +273,10 @@ class PluginPiConfig(PluginPlatformConfig):
 
 
 # Platforms whose config table is richer than the shared ``PluginPlatformConfig``.
-_PLATFORM_CONFIG_CLASSES: dict[str, type[PluginPlatformConfig]] = {"pi": PluginPiConfig}
+_PLATFORM_CONFIG_CLASSES: dict[str, type[PluginPlatformConfig]] = {
+    "pi": PluginPiConfig,
+    "dsh": PluginDshConfig,
+}
 
 
 @dataclass
@@ -259,7 +290,7 @@ class PluginsConfig:
     codex: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
     opencode: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
     openclaw: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
-    dsh: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
+    dsh: PluginDshConfig = field(default_factory=PluginDshConfig)
     workbuddy: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
     antigravity: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
     pi: PluginPiConfig = field(default_factory=PluginPiConfig)

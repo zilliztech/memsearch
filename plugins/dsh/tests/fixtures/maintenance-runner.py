@@ -32,7 +32,7 @@ try:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    def fake_native(ctx, prompt):
+    def fake_native(ctx, prompt, cfg=None):
         result["calls"].append(
             {
                 "input_dir": str(ctx.input_dir),

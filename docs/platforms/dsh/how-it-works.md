@@ -53,7 +53,7 @@ The same markdown journal can contain entries produced by Claude Code, Codex, An
 `summarizeMode` selects the capture backend:
 
 - **`auto`** (default) uses a configured `[plugins.dsh.summarize]` provider when present; otherwise it uses `dsh-headless`.
-- **`dsh-headless`** starts a one-shot headless DSH agent using the model selected by the DSH deployment. The child process is spawned with a closed stdin (immediate EOF) so nothing waits on an open pipe, and disables the MemSearch plugin to prevent recursive capture.
+- **`dsh-headless`** starts a one-shot headless DSH agent using the model selected by the DSH deployment. The child process is spawned with a closed stdin (immediate EOF) so nothing waits on an open pipe, and disables the MemSearch plugin to prevent recursive capture. All headless jobs pass `--session-id` and reuse one persisted session per project — summarize and maintenance each keep their own session — so the sidebar gains no per-turn "Ungrouped" entries; a user-pinned id (`[plugins.dsh.summarize] session_id` or the plugin's `summarizeSessionId` patch key, plus `[plugins.dsh] maintenance_session_id`) or a rotation limit (`session_max_turns`, default 50, 0 = unlimited) bounds the reused session's growth (see the plugin README's "Headless session reuse").
 - **`custom-llm`** calls a provider from the shared MemSearch configuration directly, which is useful for assigning a small dedicated summarization model.
 
 There is no silent fallback to a different backend. If the selected summarizer is unavailable, the journal records a short unavailable note with the original transcript anchor instead of writing an unsummarized conversation dump.
