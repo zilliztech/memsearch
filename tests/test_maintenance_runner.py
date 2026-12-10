@@ -28,6 +28,78 @@ def test_plugin_maintenance_runner_copies_match_shared() -> None:
         assert copied == shared
 
 
+@pytest.mark.parametrize(
+    ("shebang", "override", "expected"),
+    [
+        ("#!/opt/venv/bin/python3", "", "/opt/venv/bin/python3"),
+        ("#!/usr/bin/env python3", "", "python3"),
+        ("#!/usr/bin/env -S python3 -I", "", "python3"),
+        ("#!/opt/venv/bin/pypy3", "", "/opt/venv/bin/pypy3"),
+        ("#!/usr/bin/env bash", "", "/usr/bin/uv"),
+        ("#!/bin/sh", "", "/usr/bin/uv"),
+        ("#!/usr/bin/python-wrapper", "", "/usr/bin/uv"),
+        ("", "", "/usr/bin/uv"),
+        ("#!/bin/bash", "/opt/pipx/bin/python", "/opt/pipx/bin/python"),
+        ("#!/usr/bin/env python3", "/opt/pipx/bin/python", "/opt/pipx/bin/python"),
+        ("#!/bin/bash", '["/Python Env/python", "-I"]', "/Python Env/python"),
+        ("#!/bin/bash", '"/Python Env/python" -I', "/Python Env/python"),
+    ],
+)
+def test_runner_restarts_only_under_a_python_interpreter(
+    tmp_path: Path, monkeypatch, shebang: str, override: str, expected: str
+) -> None:
+    runner = _load_runner()
+    cli = tmp_path / "memsearch"
+    cli.write_text(f"{shebang}\n", encoding="utf-8")
+    paths = {"memsearch": str(cli), "uv": "/usr/bin/uv"}
+    started: list[str] = []
+
+    def fake_reexec(argv, env):
+        started.append(argv[0])
+        if "-I" in shebang or "-I" in override:
+            assert argv[1] == "-I"
+        raise SystemExit(0)
+
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+    monkeypatch.setenv("MEMSEARCH_PYTHON", override)
+    monkeypatch.delenv("MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP", raising=False)
+    monkeypatch.setattr(runner.shutil, "which", lambda name: paths.get(name, name))
+    monkeypatch.setattr(runner, "_reexec", fake_reexec)
+
+    with pytest.raises(SystemExit):
+        runner.ensure_memsearch_importable(tmp_path / "entry.py")
+
+    assert started == [expected]
+
+
+@pytest.mark.parametrize("override", ["", "[]", '["python", 1]', '"unterminated', "/missing/python"])
+def test_runner_reports_unavailable_python_without_shell_fallback(tmp_path: Path, monkeypatch, override: str) -> None:
+    runner = _load_runner()
+    cli = tmp_path / "memsearch"
+    cli.write_text("#!/bin/bash\n", encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+    monkeypatch.setenv("MEMSEARCH_PYTHON", override)
+    monkeypatch.delenv("MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP", raising=False)
+    monkeypatch.setattr(runner.shutil, "which", lambda name: str(cli) if name == "memsearch" else None)
+    monkeypatch.setattr(runner, "_reexec", lambda *args: (_ for _ in ()).throw(FileNotFoundError()))
+    with pytest.raises(runner.MemSearchPythonError, match="MEMSEARCH_PYTHON"):
+        runner.ensure_memsearch_importable()
+
+
+def test_runner_reports_failed_bootstrap_without_restarting_again(monkeypatch) -> None:
+    runner = _load_runner()
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+    monkeypatch.setenv("MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP", "1")
+    with pytest.raises(runner.MemSearchPythonError, match="MEMSEARCH_PYTHON"):
+        runner.ensure_memsearch_importable()
+
+
 def test_reexec_keeps_stdin_connected_to_the_child() -> None:
     runner = Path(__file__).resolve().parents[1] / "plugins" / "_shared" / "scripts" / "maintenance-runner.py"
     parent = (

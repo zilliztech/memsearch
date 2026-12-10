@@ -429,7 +429,11 @@ def main():
                         stderr=sys.stderr,
                     ).returncode
         runner = maintenance_module()
-        runner.ensure_memsearch_importable(Path(__file__).resolve())
+        try:
+            runner.ensure_memsearch_importable(Path(__file__).resolve())
+        except runner.MemSearchPythonError:
+            emit({"type": "error", "code": "python_unavailable"})
+            return 1
         from memsearch.config import resolve_config
 
         cfg = resolve_config()
