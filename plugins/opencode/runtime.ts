@@ -54,7 +54,7 @@ export function pythonEnv() {
 export function run(command: Command, args: string[], cwd: string, signal?: AbortSignal, timeout = 120_000): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(command[0], [...command.slice(1), ...args], {
-      cwd, signal, timeout, maxBuffer: 2 * 1024 * 1024, encoding: "utf8",
+      cwd, signal, timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: "utf8",
       env: { ...pythonEnv(), MEMSEARCH_NO_WATCH: "1", MEMSEARCH_DIR: join(cwd, ".memsearch") },
     }, (error, stdout) => {
       // Provider errors may contain request details. Keep these out of host context.
@@ -71,6 +71,6 @@ export function embeddingArgs(root: string): string[] {
 }
 
 export function projectRoot(directory: string): string {
-  const result = spawnSync("git", ["-C", directory, "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 5000 });
+  const result = spawnSync("git", ["-C", directory, "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 5000, windowsHide: true });
   return result.status === 0 ? result.stdout.trim() : directory;
 }

@@ -30,7 +30,7 @@ for (const projectDir of [
       {
         file: "bash",
         args: [SCRIPT_PATH, projectDir],
-        options: { encoding: "utf-8", timeout: 5000 },
+        options: { encoding: "utf-8", timeout: 5000, windowsHide: true },
       },
     ]);
   });
