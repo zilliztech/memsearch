@@ -230,7 +230,8 @@ async def agent_chat(user_input: str) -> str:
 
     # 2. Think — call LLM with memory context
     resp = llm.chat.completions.create(
-        model="gpt-5-mini",
+        model="gpt-6-luna",
+        reasoning_effort="none",
         messages=[
             {
                 "role": "system",
@@ -576,7 +577,7 @@ model = ""
 
 [llm.providers.openai]        # optional named providers for plugin summarization
 type = "openai"               # openai/openai-compatible/anthropic/gemini
-model = "gpt-5-mini"
+model = "gpt-6-luna"
 base_url = ""
 api_key = "env:OPENAI_API_KEY"
 
@@ -591,6 +592,10 @@ model = ""                    # empty = Codex plugin default
 [plugins.opencode.summarize]
 provider = ""                 # empty/native = OpenCode native summarizer
 model = ""                    # native: empty = title-agent model, then host default
+
+[plugins.pi.summarize]
+provider = ""                 # empty/native = Pi's active model
+model = ""                    # e.g. "anthropic/claude-haiku"
 
 [plugins.openclaw.summarize]
 provider = ""                 # empty/native = OpenClaw native summarizer

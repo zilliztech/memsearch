@@ -1,4 +1,4 @@
-"""Synthetic projection fixtures for the pinned OpenCode 2.0.32 contract."""
+"""Synthetic OpenCode V2 inline-message and split-part projections."""
 
 import importlib.util
 import json
@@ -93,6 +93,27 @@ class Fixture:
 
     def idle(self, seq=15, *, session="session", outcome="succeeded"):
         self.row(seq, "idle", {"outcome": outcome}, session=session)
+
+    def split_parts(self, message="msg9", *, session="session"):
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS session_part (
+            message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT,
+            PRIMARY KEY(message_id, ordinal))""")
+        data = json.loads(
+            self.conn.execute(
+                "SELECT data FROM session_message WHERE session_id=? AND id=?", (session, message)
+            ).fetchone()[0]
+        )
+        # Insert in reverse order to exercise the persisted ordinal ordering.
+        for ordinal, part in reversed(list(enumerate(data.get("content", [])))):
+            self.conn.execute(
+                "INSERT INTO session_part VALUES(?,?,?,?,?)",
+                (message, session, ordinal, part["type"], json.dumps(part)),
+            )
+        data["content"] = []
+        self.conn.execute(
+            "UPDATE session_message SET data=? WHERE session_id=? AND id=?", (json.dumps(data), session, message)
+        )
+        self.conn.commit()
 
     def turn(self, base=0, *, session="session", text="synthetic user marker"):
         user = self.user(base + 2, session=session, text=text)

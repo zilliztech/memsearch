@@ -26,6 +26,7 @@ DEFAULT_NATIVE_MODELS = {
     "openclaw": "",
     "dsh": "",  # dsh-headless uses the user's agent-default-model from settings.yaml
     "antigravity": "gemini-4-hydrogen-low",
+    "pi": "",  # Pi maintenance reuses the user's configured/host default model
 }
 DSH_MAINTENANCE_TIMEOUT_SECONDS = 600
 _CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -107,6 +108,20 @@ def _describe_arg(arg: str, limit: int = 120) -> str:
     return f"<arg:{len(arg)} chars>"
 
 
+def split_command_line(command_line: str) -> list[str]:
+    """Split a host-owned command line (``MEMSEARCH_PI_BIN``/``DSH_CLI``).
+
+    These may name a launcher plus its script (``node /path/to/bin.js``) so the
+    caller can bypass a version-manager shim. Windows keeps backslashes.
+    """
+    lexer = shlex.shlex(command_line, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if os.name == "nt":
+        lexer.escape = ""  # Preserve Windows paths, including UNC paths.
+    return list(lexer)
+
+
 _CLAUDE_SAFE_MODE_ARGS: list[str] | None = None
 
 
@@ -152,10 +167,10 @@ def extract_task_json_output(output: str) -> str:
 def _reexec(argv: list[str], env: dict[str, str]) -> None:
     """Windows exec launches a child; wait and propagate its actual exit status."""
     if os.name == "nt":
-        # Suppress console allocation and keep output connected to the host.
+        # Suppress console allocation and keep the standard handles connected to the host.
         # GUI hosts may provide no usable stdout/stderr handles.
         streams = {}
-        for name, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
+        for name, stream in (("stdin", sys.stdin), ("stdout", sys.stdout), ("stderr", sys.stderr)):
             try:
                 stream.fileno()
             except (AttributeError, OSError, ValueError):
@@ -167,7 +182,6 @@ def _reexec(argv: list[str], env: dict[str, str]) -> None:
                 env=env,
                 check=False,
                 creationflags=_CREATE_NO_WINDOW,
-                stdin=subprocess.DEVNULL,
                 **streams,
             ).returncode
         )
@@ -341,12 +355,7 @@ def run_native_provider(ctx, prompt: str) -> str:
         # is instructed to output only a JSON object, which we then extract.
         # DSH_CLI may be a full command line (e.g. `node /path/to/bin.js`).
         cli = os.environ.get("DSH_CLI", "dsh").strip()
-        lexer = shlex.shlex(cli, posix=True)
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        if os.name == "nt":
-            lexer.escape = ""  # Preserve Windows paths, including UNC paths.
-        command = list(lexer)
+        command = split_command_line(cli)
         if not command:
             raise ValueError("DSH_CLI must name an executable")
         cmd = [*command, "--profile", "headless"]
@@ -355,6 +364,29 @@ def run_native_provider(ctx, prompt: str) -> str:
         env["MEMSEARCH_DSH_SUMMARIZE"] = "1"  # keep the plugin inert inside the sub-agent
         env["MEMSEARCH_DISABLE"] = "1"
         out = run_command(cmd, env=env, cwd=ctx.project_dir, timeout=DSH_MAINTENANCE_TIMEOUT_SECONDS, input_text=prompt)
+        return extract_task_json_output(out)
+
+    if ctx.platform == "pi":
+        # One-shot Pi agent. The extension passes the absolute invocation it
+        # resolved (process.execPath + argv[1]) via MEMSEARCH_PI_BIN so a
+        # version-manager shim on PATH cannot refuse to run; bare `pi` is the
+        # fallback. -p/--no-session keeps the run out of `pi -r`, --no-tools
+        # --no-skills --no-context-files keeps the task runner isolated, and
+        # extensions stay enabled so custom/virtual providers still resolve.
+        cli = os.environ.get("MEMSEARCH_PI_BIN", "").strip() or "pi"
+        cmd = split_command_line(cli)
+        if not cmd:
+            raise ValueError("MEMSEARCH_PI_BIN must name an executable")
+        cmd += ["-p", "--no-session", "--no-tools", "--no-skills", "--no-context-files"]
+        if model:
+            cmd += ["--model", model]
+        cmd += [
+            "--system-prompt",
+            "You are a maintenance task runner. Output only the requested JSON object.",
+            prompt,
+        ]
+        env["MEMSEARCH_DISABLE"] = "1"
+        out = run_command(cmd, env=env, cwd=ctx.project_dir, timeout=120)
         return extract_task_json_output(out)
 
     raise RuntimeError(f"Unsupported native maintenance platform {ctx.platform!r}")
@@ -400,7 +432,9 @@ def run_maintenance(platform, project_dir, memsearch_dir, cfg, *, native_runner=
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run plugin-local MemSearch maintenance tasks.")
     parser.add_argument(
-        "--platform", required=True, choices=["claude-code", "codex", "opencode", "openclaw", "dsh", "antigravity"]
+        "--platform",
+        required=True,
+        choices=["claude-code", "codex", "opencode", "openclaw", "dsh", "antigravity", "pi"],
     )
     parser.add_argument("--project-dir", default=None)
     parser.add_argument("--memsearch-dir", default=None)

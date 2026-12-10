@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import warnings
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -17,7 +18,7 @@ else:
         import tomllib
     except ModuleNotFoundError:
         import tomli as tomllib
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import MISSING, asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -27,8 +28,18 @@ GLOBAL_CONFIG_PATH = Path("~/.memsearch/config.toml").expanduser()
 PROJECT_CONFIG_PATH = Path(".memsearch.toml")
 
 # Fields that should be parsed as int when set via CLI strings
-_INT_FIELDS = {"max_chunk_size", "overlap_lines", "debounce_ms", "batch_size", "min_interval_hours", "min_occurrences"}
-_BOOL_FIELDS = {"enabled"}
+_INT_FIELDS = {
+    "max_chunk_size",
+    "overlap_lines",
+    "debounce_ms",
+    "batch_size",
+    "min_interval_hours",
+    "min_occurrences",
+    "recover_turns",
+    "min_interval_ms",
+    "max_input_chars",
+}
+_BOOL_FIELDS = {"enabled", "context_injection"}
 _LIST_FIELDS = {"paths", "ignore_files", "exclude"}
 
 # Project-local config is loaded from the repository being opened, so it must
@@ -180,6 +191,22 @@ class PluginMemoryToSkillConfig:
 
 
 @dataclass
+class PluginCaptureConfig:
+    """Settings for plugins that capture finished turns into the journal."""
+
+    enabled: bool = True
+    recover_turns: int = 3  # earlier turns to re-read when a capture is missed
+
+
+@dataclass
+class PluginIndexConfig:
+    """Incremental index scheduling for plugins that own a background indexer."""
+
+    debounce_ms: int = 500
+    min_interval_ms: int = 0  # 0 = no minimum spacing between refreshes
+
+
+@dataclass
 class PluginPlatformConfig:
     """Settings for one platform plugin."""
 
@@ -191,6 +218,34 @@ class PluginPlatformConfig:
         default_factory=lambda: PluginMaintenanceTaskConfig(output_file=".memsearch/USER.md")
     )
     memory_to_skill: PluginMemoryToSkillConfig = field(default_factory=PluginMemoryToSkillConfig)
+
+
+@dataclass
+class PluginPiSummarizeConfig(PluginSummarizeConfig):
+    """Pi summarization settings."""
+
+    max_input_chars: int = 8000  # transcript budget handed to the summarizer
+
+
+@dataclass
+class PluginPiConfig(PluginPlatformConfig):
+    """Runtime knobs for the Pi extension (``[plugins.pi]``).
+
+    ``plugins/pi/runtime.ts`` reads these through
+    ``memsearch config list --json-output``. The other platforms keep their own
+    env-var overrides (for example ``MEMSEARCH_DIR``), so the knobs are only
+    exposed on the Pi table instead of every ``[plugins.*]`` section.
+    """
+
+    summarize: PluginPiSummarizeConfig = field(default_factory=PluginPiSummarizeConfig)
+    memory_dir: str = ".memsearch/memory"  # MEMSEARCH_PI_MEMORY_DIR still wins
+    context_injection: bool = True
+    capture: PluginCaptureConfig = field(default_factory=PluginCaptureConfig)
+    index: PluginIndexConfig = field(default_factory=PluginIndexConfig)
+
+
+# Platforms whose config table is richer than the shared ``PluginPlatformConfig``.
+_PLATFORM_CONFIG_CLASSES: dict[str, type[PluginPlatformConfig]] = {"pi": PluginPiConfig}
 
 
 @dataclass
@@ -207,6 +262,7 @@ class PluginsConfig:
     dsh: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
     workbuddy: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
     antigravity: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
+    pi: PluginPiConfig = field(default_factory=PluginPiConfig)
 
 
 @dataclass
@@ -246,6 +302,7 @@ _PLUGIN_KEY_TO_FIELD = {
     "openclaw": "openclaw",
     "dsh": "dsh",
     "antigravity": "antigravity",
+    "pi": "pi",
 }
 _PLUGIN_FIELD_TO_KEY = {
     "claude_code": "claude-code",
@@ -255,6 +312,7 @@ _PLUGIN_FIELD_TO_KEY = {
     "openclaw": "openclaw",
     "dsh": "dsh",
     "antigravity": "antigravity",
+    "pi": "pi",
 }
 
 
@@ -318,33 +376,65 @@ def _plugins_to_dict(cfg: PluginsConfig) -> dict[str, Any]:
     return {_PLUGIN_FIELD_TO_KEY[key]: value for key, value in data.items()}
 
 
+def _nested_plugin_classes(cls: type[PluginPlatformConfig]) -> dict[str, type]:
+    """Map every nested dataclass field of *cls* to the dataclass it defaults to."""
+    nested: dict[str, type] = {}
+    for f in fields(cls):
+        if f.default_factory is not MISSING:
+            nested[f.name] = type(f.default_factory())
+    return nested
+
+
+def _plugin_schema_class(platform: str) -> type[PluginPlatformConfig]:
+    """Return the dataclass describing one platform's ``[plugins.*]`` table."""
+    return _PLATFORM_CONFIG_CLASSES.get(platform, PluginPlatformConfig)
+
+
+def _warn_unknown_plugin_key(platform: str, key: str) -> None:
+    """Warn about a key that no dataclass will read.
+
+    Unknown keys used to be dropped silently, which made a misspelled or
+    not-yet-supported knob look like it had been applied.
+    """
+    warnings.warn(f"Ignoring unknown config key plugins.{platform}.{key}", UserWarning, stacklevel=3)
+
+
 def _dict_to_plugins_config(section_data: dict[str, Any]) -> PluginsConfig:
-    """Convert a TOML plugins table to PluginsConfig."""
+    """Convert a TOML plugins table to PluginsConfig.
+
+    Nested tables (``summarize``, ``capture``, ``index``, maintenance tasks) are
+    rebuilt from the platform's dataclass, so a platform can gain knobs by
+    extending its dataclass. Keys no dataclass declares are ignored with a
+    warning instead of disappearing silently.
+    """
     kwargs: dict[str, Any] = {}
-    valid_platform_fields = {f.name for f in fields(PluginPlatformConfig)}
-    task_classes = {
-        "summarize": PluginSummarizeConfig,
-        "project_review": PluginMaintenanceTaskConfig,
-        "user_profile": PluginMaintenanceTaskConfig,
-        "memory_to_skill": PluginMemoryToSkillConfig,
-    }
 
     for raw_platform, raw_platform_data in section_data.items():
         platform = _PLUGIN_KEY_TO_FIELD.get(raw_platform)
         if not platform or not isinstance(raw_platform_data, dict):
             continue
+        platform_cls = _plugin_schema_class(platform)
+        nested_classes = _nested_plugin_classes(platform_cls)
+        scalar_fields = {f.name for f in fields(platform_cls)} - set(nested_classes)
 
         platform_kwargs: dict[str, Any] = {}
-        for task_name, task_cls in task_classes.items():
-            task_data = raw_platform_data.get(task_name, {})
-            if isinstance(task_data, dict):
-                valid_task_fields = {f.name for f in fields(task_cls)}
-                task_filtered = {k: v for k, v in task_data.items() if k in valid_task_fields}
-                platform_kwargs[task_name] = task_cls(**task_filtered)
+        for key, value in raw_platform_data.items():
+            if key in nested_classes:
+                if not isinstance(value, dict):
+                    _warn_unknown_plugin_key(raw_platform, key)
+                    continue
+                node_cls = nested_classes[key]
+                valid_task_fields = {f.name for f in fields(node_cls)}
+                for inner in value:
+                    if inner not in valid_task_fields:
+                        _warn_unknown_plugin_key(raw_platform, f"{key}.{inner}")
+                platform_kwargs[key] = node_cls(**{k: v for k, v in value.items() if k in valid_task_fields})
+            elif key in scalar_fields:
+                platform_kwargs[key] = value
+            else:
+                _warn_unknown_plugin_key(raw_platform, key)
 
-        filtered = {k: v for k, v in raw_platform_data.items() if k in valid_platform_fields and k not in task_classes}
-        platform_kwargs.update(filtered)
-        kwargs[platform] = PluginPlatformConfig(**platform_kwargs)
+        kwargs[platform] = platform_cls(**platform_kwargs)
 
     return PluginsConfig(**kwargs)
 
@@ -510,22 +600,31 @@ def _validate_dotted_key(parts: list[str]) -> str:
         raise KeyError(f"Unknown config section: {section}")
 
     if section == "plugins":
-        if len(parts) != 4:
-            raise ValueError(f"Plugin config keys must be plugins.<platform>.<task>.<field> (got {'.'.join(parts)!r})")
-        platform, subsection, field_name = parts[1:]
+        if len(parts) not in (3, 4):
+            raise ValueError(
+                "Plugin config keys must be plugins.<platform>.<field> "
+                f"or plugins.<platform>.<section>.<field> (got {'.'.join(parts)!r})"
+            )
+        platform = parts[1]
         if platform not in _PLUGIN_KEY_TO_FIELD:
             raise KeyError(f"Unknown plugin platform: {platform}")
-        task_classes = {
-            "summarize": PluginSummarizeConfig,
-            "project_review": PluginMaintenanceTaskConfig,
-            "user_profile": PluginMaintenanceTaskConfig,
-            "memory_to_skill": PluginMemoryToSkillConfig,
-        }
-        task_cls = task_classes.get(subsection)
-        if task_cls is None:
+        platform_cls = _plugin_schema_class(_PLUGIN_KEY_TO_FIELD[platform])
+        nested_classes = _nested_plugin_classes(platform_cls)
+        if len(parts) == 3:
+            field_name = parts[2]
+            if field_name in nested_classes:
+                raise ValueError(
+                    f"Plugin config section {field_name!r} needs a field: plugins.{platform}.{field_name}.<field>"
+                )
+            if field_name not in {f.name for f in fields(platform_cls)}:
+                raise KeyError(f"Unknown plugin field: {field_name} in platform {platform}")
+            return field_name
+
+        subsection, field_name = parts[2], parts[3]
+        node_cls = nested_classes.get(subsection)
+        if node_cls is None:
             raise KeyError(f"Unknown plugin config section: {subsection} in platform {platform}")
-        valid = {f.name for f in fields(task_cls)}
-        if field_name not in valid:
+        if field_name not in {f.name for f in fields(node_cls)}:
             raise KeyError(f"Unknown plugin {subsection} field: {field_name} in platform {platform}")
         return field_name
 

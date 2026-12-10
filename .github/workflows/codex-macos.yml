@@ -30,3 +30,5 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Check native temporary files, capture workers, and installer paths
         run: uv run --no-project --with pytest python -m pytest tests/test_codex_stop_hook_tmpfile.py tests/test_codex_stop_hook_utf8.py tests/test_codex_install.py -q
+      - name: Check journal directories with BSD find
+        run: uv run --no-project --with pytest python -m pytest tests/test_claude_hooks.py -k session_start_reads_journal_directory -q
