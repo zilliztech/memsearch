@@ -36,4 +36,8 @@
         #       -> 'custom-llm'   reuse memsearch [llm.providers.*] (lightweight
         #                          direct LLM call; provider/model from
         #                          [plugins.dsh.summarize] in memsearch config)
+        #   toolsEnabled (bool, default true)    — register the memsearch_search
+        #       and memsearch_expand tools. They run in the plugin's host process,
+        #       so recall keeps working where the agent's shell sandbox cannot
+        #       open the memory index.
         {}
