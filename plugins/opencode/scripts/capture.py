@@ -134,7 +134,7 @@ def summarize(turn, cfg, command, root: str, native=native_request) -> str:
     try:
         settings = cfg.plugins.opencode.summarize
         text = turn.render()
-        configured = settings.timeout_seconds
+        configured = getattr(settings, "timeout_seconds", DEFAULT_SUMMARIZE_TIMEOUT)
         if isinstance(configured, bool) or not isinstance(configured, int) or configured <= 0:
             configured = DEFAULT_SUMMARIZE_TIMEOUT
         timeout = min(configured, MAX_SUMMARIZE_TIMEOUT)

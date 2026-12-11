@@ -666,6 +666,21 @@ def test_summary_timeout_config_bounds_and_routes(fixture, monkeypatch):
         assert seen["timeout"] == expected
 
 
+
+def test_plugin_with_older_core_keeps_default_summary_timeout(fixture):
+    from memsearch.config import MemSearchConfig, PluginPlatformConfig
+
+    cfg = MemSearchConfig()
+    cfg.plugins.opencode = PluginPlatformConfig()
+    fixture.turn()
+    turn = reader.build_turns(fixture.conn, "session")[0]
+
+    def native(prompt, model, task, timeout_ms):
+        assert timeout_ms == 30000
+        return "- Existing installation summarized."
+
+    assert capture.summarize(turn, cfg, [], str(fixture.root), native) == "- Existing installation summarized."
+
 def test_summary_timeout_config_reaches_native_requests(fixture):
     from memsearch.config import MemSearchConfig
 
