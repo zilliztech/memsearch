@@ -35,8 +35,7 @@ DEFAULT_SUMMARIZE_TIMEOUT = 30
 # The host helper aborts the whole batch after 180s; a per-summary budget the
 # helper cannot outlive would only turn configuration into repeated aborts.
 MAX_SUMMARIZE_TIMEOUT = 120
-# A persistently failing turn pauses its session instead of retrying on every
-# batch, so an overloaded provider is not hammered during each capture.
+# A persistently failing turn waits between retries while later turns proceed.
 SUMMARIZE_RETRY_SECONDS = 30.0
 SUMMARIZE_COOLDOWN_FAILURES = 3
 SUMMARIZE_COOLDOWN_SECONDS = 300.0

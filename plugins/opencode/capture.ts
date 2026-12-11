@@ -149,8 +149,7 @@ export class CaptureCoordinator {
 
   async close(graceMs = 1200): Promise<void> {
     if (this.closed) return;
-    // Only active work gets grace. Starting inference during teardown can turn
-    // unavailable host services into a permanent failure note instead of replay.
+    // Only active work gets grace; pending work resumes after reactivation.
     const work = this.active ?? Promise.resolve();
     this.closed = true;
     this.maintenance = false;
