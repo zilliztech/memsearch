@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 - 2026-12-11
+
+- Write diagnostics with local timestamps and rotate log files at local midnight.
+- Preserve helper stdin on Windows and resolve Python behind shell launchers for background maintenance.
+- Refresh memory configuration guidance.
+
 ## 0.1.1 - 2026-12-07
 
 - Publish through GitHub Actions with npm trusted publishing and build provenance.

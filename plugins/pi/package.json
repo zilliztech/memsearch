@@ -1,6 +1,6 @@
 {
   "name": "@zilliz/memsearch-pi",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Persistent semantic memory for Pi: capture completed turns into markdown, index it in Milvus, and recall it with search/expand/transcript tools.",
   "type": "module",
   "main": "./index.ts",
