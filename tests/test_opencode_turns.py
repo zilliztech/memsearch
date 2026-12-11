@@ -223,7 +223,9 @@ def test_fresh_turns_precede_due_retries_and_cancellation_preserves_both(fixture
         fixture.batch(store, cancelled)
     assert attempts == ["msg22"]
     assert store.cursor(capture.source_key(str(fixture.path), fixture.scope), "session") == -1
-    assert fixture.batch(store)[1] == 2
+    assert fixture.batch(store)[1] == 1
+    assert "turn:msg2 " not in fixture.journals()
+    assert fixture.batch(store)[1] == 1
     assert fixture.journals().count("<!-- session:") == 2
 
 
@@ -245,9 +247,38 @@ def test_prepared_append_recovers_before_retries_across_sessions(fixture, store,
     monkeypatch.setattr(store, "commit", commit)
     store.db.execute("UPDATE v2_pending SET next_attempt=0")
     store.db.commit()
-    assert fixture.batch(store)[1] == 2
+    assert fixture.batch(store)[1] == 1
+    assert fixture.journals() == before
+    assert fixture.batch(store)[1] == 1
     assert fixture.journals().startswith(before)
     assert fixture.journals().count("<!-- session:") == 2
+
+
+def test_retry_backlog_yields_to_new_writes_and_attempts_one_oldest_due_turn(fixture, store):
+    fixture.turn()
+    fixture.turn(20)
+    attempts = []
+
+    def failing(turn):
+        attempts.append(turn.turn_id)
+        raise capture.SummarizerUnavailable("failed")
+
+    fixture.batch(store, failing)
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
+    fixture.turn(40)
+    attempts.clear()
+
+    def fresh_only(turn):
+        assert turn.turn_id == "msg42", "fresh writes must reach indexing before retrying old failures"
+        return "- Fresh summary."
+
+    assert fixture.batch(store, fresh_only)[1] == 1
+    assert "turn:msg42" in fixture.journals()
+    assert fixture.batch(store, failing)[1] == 0
+    assert attempts == ["msg2"]
+    assert fixture.batch(store, failing)[1] == 0
+    assert attempts == ["msg2", "msg22"]
 
 
 def test_retry_behind_cursor_respects_session_location_boundary(fixture, store):

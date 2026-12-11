@@ -460,8 +460,14 @@ def capture_batch(conn, store, scope, db_path, summarizer, *, enabled=True, init
             # Finish saved appends across all sessions before changing the journal.
             # New turns run before retries, so slow failures cannot starve new work.
             priority = 0 if pending and pending["entry"] is not None else 2 if pending and pending["fail_count"] else 1
-            jobs.append((priority, scan_cursor, turn))
-    for _, scan_cursor, turn in sorted(jobs, key=lambda job: job[0]):
+            retry_at = pending["next_attempt"] if priority == 2 else 0
+            jobs.append((priority, retry_at, scan_cursor, turn))
+    retried = False
+    for priority, _, scan_cursor, turn in sorted(jobs, key=lambda job: job[:2]):
+        # Reach indexing after new writes; old retries get a later batch.
+        # One due retry per otherwise idle batch bounds backlog inference.
+        if priority == 2 and (captured or retried):
+            continue
         if turn.status == "discarded":
             store.advance(source, turn.session_id, turn.end_seq)
             continue
@@ -475,6 +481,8 @@ def capture_batch(conn, store, scope, db_path, summarizer, *, enabled=True, init
         if pending["entry"] is None:
             if not store.summarize_due(pending):
                 continue
+            if priority == 2:
+                retried = True
             try:
                 summary = summarizer(turn)
             except SummarizerUnavailable as exc:
