@@ -32,16 +32,17 @@ export default Plugin.define({
     try {
       // Establish the first-install baseline before accepting prompts or recall.
       await capture.initialize();
-      if (!capture.ready) throw new Error("MemSearch could not establish its V2 capture baseline. Check host database/schema and CLI configuration before enabling the plugin.");
+      if (!capture.ready) throw new Error(capture.error);
       registrations.push(await registerSkills(ctx, pluginDir));
       registrations.push(await registerTools(ctx, scope, collection, command, capture, pluginDir, db));
       registrations.push(await ctx.session.hook("prompt", async input => {
         await sessionScope(ctx, scope, input.sessionID, db, pluginDir);
-        await capture.recover();
+        void capture.request();
       }));
       registrations.push(await ctx.session.hook("context", async input => {
         await sessionScope(ctx, scope, input.sessionID, db, pluginDir);
-        const pending = await capture.recover();
+        void capture.request();
+        const pending = capture.status;
         const hint = await run(command, ["skills", "status", "--hint"], scope.root, undefined, 5000).catch(() => "");
         const memory = getRecentMemories(join(scope.root, ".memsearch/memory"));
         input.system = mergeSystemMemoryContext(input.system, [MEMSEARCH_SYSTEM_MARKER,

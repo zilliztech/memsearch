@@ -300,6 +300,10 @@ files and the Milvus index are left untouched.
 
 ### Command setup
 
+Windows background work runs with hidden consoles. DSH waits for indexing,
+enabled maintenance, and skill installation to finish or time out before a
+normal process exit; chat processing stays asynchronous.
+
 The plugin uses explicit command settings first.
 `DSH_CLI` selects the headless DSH entry, `MEMSEARCH_CMD` selects MemSearch,
 and `MEMSEARCH_PYTHON` selects the Python interpreter for helper scripts.

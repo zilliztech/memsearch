@@ -27,7 +27,7 @@ WorkBuddy uses a named API provider to summarize completed turns. If you already
 
 ```bash
 memsearch config set llm.providers.workbuddy-openai.type openai
-memsearch config set llm.providers.workbuddy-openai.model gpt-5-mini
+memsearch config set llm.providers.workbuddy-openai.model gpt-6-luna
 memsearch config set llm.providers.workbuddy-openai.api_key env:OPENAI_API_KEY
 memsearch config set plugins.workbuddy.summarize.provider workbuddy-openai
 ```

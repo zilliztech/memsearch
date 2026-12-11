@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
 from click.testing import CliRunner
 from pymilvus.exceptions import MilvusException
 
 from memsearch import cli as cli_module
+from memsearch import config as config_module
 from memsearch import store as store_module
 from memsearch.cli import cli
-from memsearch.config import ConfigEnvVarError, MemSearchConfig
+from memsearch.config import ConfigEnvVarError, ConfigParseError, MemSearchConfig, load_config_file
 
 
 def test_stats_shows_friendly_config_error(monkeypatch) -> None:
@@ -110,3 +114,50 @@ def test_expand_replaces_invalid_utf8_source_bytes(monkeypatch, tmp_path) -> Non
 
     assert result.exit_code == 0
     assert "broken \ufffd byte" in result.output
+
+
+def test_load_config_file_reports_annotation_helpfully(tmp_path: Path) -> None:
+    broken = tmp_path / "config.toml"
+    broken.write_text('[plugins.pi.summarize]\nprovider = "native"\n[plugins.pi.summarize]\nprovider = "openai"\n')
+
+    with pytest.raises(ConfigParseError) as excinfo:
+        load_config_file(broken)
+
+    message = str(excinfo.value)
+    assert str(broken) in message
+    assert "Cannot declare" in message
+    assert "line 3" in message
+    assert isinstance(excinfo.value.__cause__, config_module.tomllib.TOMLDecodeError)
+
+
+def test_config_init_reports_broken_config_without_traceback(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "config.toml"
+    broken = '[llm]\nprovider = "omlx"\n[llm]\nprovider = "openai"\n'
+    target.write_text(broken)
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+
+    result = CliRunner().invoke(cli, ["config", "init"], input="\n" * 40)
+
+    assert result.exit_code == 1
+    assert "Configuration error:" in result.stderr
+    assert "Cannot declare ('llm',) twice" in result.stderr
+    assert "Traceback" not in result.output
+    assert "Traceback" not in (result.stderr or "")
+    # Nothing is written over a config the wizard could not read.
+    assert target.read_text() == broken
+
+
+def test_config_set_reports_broken_config_without_traceback(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "config.toml"
+    target.write_text("[milvus]\nuri = 'a'\n[milvus]\nuri = 'b'\n")
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", target)
+    # config.set_config_value() reads the constant from the config module itself.
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_PATH", target)
+
+    result = CliRunner().invoke(cli, ["config", "set", "milvus.collection", "demo"])
+
+    assert result.exit_code == 1
+    assert "Configuration error:" in result.stderr
+    assert "Cannot declare ('milvus',) twice" in result.stderr
+    assert "Traceback" not in result.output
+    assert target.read_text().startswith("[milvus]\nuri = 'a'")

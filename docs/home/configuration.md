@@ -15,7 +15,7 @@ explicit `[milvus].collection` in the project config overrides the derived
 name, and an explicit global collection overrides it when the project does not
 set one. An explicit `--collection` remains highest priority.
 
-The current Claude Code, Codex, OpenCode, OpenClaw, and DSH plugins require a
+The current Claude Code, Codex, OpenCode, OpenClaw, DSH, and Pi plugins require a
 memsearch core that exposes `--default-collection`. If that capability is not
 available, the plugin reports an incompatibility before running collection
 data operations; upgrade the core and plugin together. Existing CLI commands
@@ -120,7 +120,7 @@ memsearch index docs/ --exclude 'generated/**' --exclude '*.draft.md'
 
 ## Embedding Provider
 
-The Claude Code, Codex, OpenClaw, OpenCode, and DSH plugins select ONNX when no
+The Claude Code, Codex, Antigravity, OpenClaw, OpenCode, DSH, and Pi plugins select ONNX when no
 configuration exists and preserve existing configuration. The CLI defaults to
 OpenAI. The Python API also defaults to OpenAI and takes its settings directly
 as constructor arguments, such as `embedding_provider="onnx"` for local embeddings.
@@ -184,8 +184,10 @@ WorkBuddy requires a named API provider to capture turns. Other plugins use thei
 
 ```bash
 memsearch config set plugins.claude-code.summarize.model haiku
-memsearch config set plugins.codex.summarize.model gpt-5.1-codex-mini
+memsearch config set plugins.codex.summarize.model gpt-6-sol
+memsearch config set plugins.antigravity.summarize.model gemini-4-hydrogen-low
 memsearch config set plugins.opencode.summarize.model anthropic/claude-haiku
+memsearch config set plugins.pi.summarize.model anthropic/claude-haiku
 memsearch config set plugins.openclaw.summarize.model qwen3-coder
 ```
 
@@ -194,12 +196,26 @@ named provider and point a plugin at it:
 
 ```bash
 memsearch config set llm.providers.openai.type openai
-memsearch config set llm.providers.openai.model gpt-5-mini
+memsearch config set llm.providers.openai.model gpt-6-luna
 memsearch config set llm.providers.openai.api_key env:OPENAI_API_KEY
 memsearch config set plugins.codex.summarize.provider openai
 ```
 
 For WorkBuddy, select the same provider with `memsearch config set plugins.workbuddy.summarize.provider openai`. See [WorkBuddy setup](../platforms/workbuddy.md).
+
+OpenAI API summaries, compaction, and maintenance default to `gpt-6-luna`.
+MemSearch sends `reasoning_effort="none"` for this model, including maintenance
+tool calls through Chat Completions. Explicit model settings take precedence.
+
+If an existing configuration pins `gpt-5-mini` (retiring December 11, 2026), update the relevant
+`llm.model`, `llm.providers.<name>.model`, or `plugins.<platform>.<task>.model`
+setting to `gpt-6-luna`. Older configurations may also set `compact.llm_model`.
+For example, when the provider is named `openai`:
+
+```bash
+memsearch config set llm.model gpt-6-luna
+memsearch config set llm.providers.openai.model gpt-6-luna
+```
 
 You can disable automatic capture for a platform globally while keeping the
 plugin installed:
@@ -279,7 +295,7 @@ reference it from the task:
 
 ```bash
 memsearch config set llm.providers.openai.type openai
-memsearch config set llm.providers.openai.model gpt-5-mini
+memsearch config set llm.providers.openai.model gpt-6-luna
 memsearch config set llm.providers.openai.api_key env:OPENAI_API_KEY
 memsearch config set plugins.codex.project_review.provider openai
 ```
@@ -339,4 +355,6 @@ Each plugin may have additional configuration. See:
 - [Claude Code Plugin](../platforms/claude-code/index.md)
 - [OpenClaw Plugin](../platforms/openclaw/index.md)
 - [OpenCode Plugin](../platforms/opencode/index.md)
+- [Pi Plugin](../platforms/pi/index.md)
 - [Codex Plugin](../platforms/codex/index.md)
+- [Antigravity Plugin](../platforms/antigravity/index.md)

@@ -7,7 +7,13 @@ import { embeddingArgs, pythonEnv, pythonExecutable } from "./runtime.ts";
 import { scopeArgs, type Scope } from "./scope.ts";
 
 export interface Batch { initialize: boolean; maintenance: boolean }
-export type BatchRunner = (batch: Batch, signal: AbortSignal) => Promise<void>;
+export type BatchRunner = (batch: Batch, signal: AbortSignal) => Promise<void | { pending: boolean }>;
+
+class PythonEnvironmentError extends Error {
+  constructor() {
+    super("[memsearch] MemSearch is unavailable in the helper's Python environment. Set MEMSEARCH_PYTHON to the Python executable in the environment containing MemSearch, or install uv to enable the automatic fallback.");
+  }
+}
 
 /** Serialize local triggers; the helper's file lock also serializes host instances. */
 export class CaptureCoordinator {
@@ -20,8 +26,15 @@ export class CaptureCoordinator {
   private maintenance = false;
   private initialized = false;
   private closed = false;
+  private recallActive?: Promise<void>;
+  private recallPauses = 0;
+  private summariesPending = false;
   error = "";
   get ready() { return this.initialized; }
+  get status() {
+    return this.error || (this.summariesPending
+      ? "[memsearch] Some memories are still being summarized or indexed; recall results may be incomplete." : "");
+  }
   private readonly execute: BatchRunner;
   constructor(execute: BatchRunner) { this.execute = execute; }
 
@@ -41,29 +54,36 @@ export class CaptureCoordinator {
     this.requested = true;
     this.captureRequested ||= capture;
     this.maintenance ||= maintenance;
-    if (!this.active) {
+    if (!this.active && !this.recallPauses) {
       // Install the promise before drain starts. Drain itself releases ownership
       // synchronously with its final queue check, not in a later Promise.finally.
       this.active = Promise.resolve().then(() => this.drain());
     }
-    return this.active;
+    return this.active ?? Promise.resolve();
   }
 
   private async drain() {
     try {
-      while (this.requested) {
+      while (this.requested && !this.recallPauses) {
         this.requested = false;
         const capture = this.captureRequested;
         this.captureRequested = false;
         this.controller = new AbortController();
         try {
           const initialize = !this.initialized;
-          await this.execute({ initialize, maintenance: false }, this.controller.signal);
+          const result = await this.execute({ initialize, maintenance: false }, this.controller.signal);
+          this.summariesPending = result?.pending ?? false;
           this.initialized = true;
           if (initialize && capture && !this.closed) this.requested = true;
           this.error = "";
-        } catch {
-          this.error = "[memsearch] Capture/index recovery is pending. Existing memories remain available; check the V2 database, scope and CLI configuration.";
+        } catch (error) {
+          if (this.recallPauses && this.controller.signal.aborted) {
+            this.requested = true;
+            this.captureRequested = true;
+            break;
+          }
+          this.error = error instanceof PythonEnvironmentError ? error.message
+            : "[memsearch] Capture/index recovery is pending. Existing memories remain available; check the V2 database, scope and CLI configuration.";
           this.requested = false;
         }
         if (this.closed) break;
@@ -75,7 +95,7 @@ export class CaptureCoordinator {
   }
 
   private startMaintenance() {
-    if (this.closed || !this.ready || this.error || this.active || this.maintenanceActive || !this.maintenance) return;
+    if (this.closed || this.recallPauses || !this.ready || this.error || this.active || this.maintenanceActive || !this.maintenance) return;
     this.maintenance = false;
     const controller = this.maintenanceController = new AbortController();
     this.maintenanceActive = Promise.resolve().then(async () => {
@@ -94,10 +114,42 @@ export class CaptureCoordinator {
     return this.error;
   }
 
+  /** Recall yields ongoing inference after a short grace, preserving durable work. */
+  recall<T>(query: (warning: string) => Promise<T>, graceMs = 1000): Promise<T> {
+    const previous = this.recallActive ?? Promise.resolve();
+    this.recallPauses++;
+    const operation = (async () => {
+      await previous;
+      if (this.closed) throw new Error("MemSearch is shutting down.");
+      const work = this.active;
+      let interrupted = false;
+      if (work) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([work, new Promise<void>(resolve => { timer = setTimeout(resolve, graceMs); })]);
+        } finally { clearTimeout(timer); }
+        if (this.active === work) {
+          interrupted = true;
+          this.controller?.abort();
+          await work; // Release the helper's project lock before querying.
+        }
+      }
+      const warning = this.status || (interrupted || this.requested
+        ? "[memsearch] Some memories are still being summarized or indexed; recall results may be incomplete." : "");
+      return query(warning);
+    })();
+    const settled = operation.then(() => {}, () => {});
+    this.recallActive = settled;
+    return operation.finally(() => {
+      this.recallPauses--;
+      if (this.recallActive === settled) this.recallActive = undefined;
+      if (!this.closed && !this.recallPauses) void this.request();
+    });
+  }
+
   async close(graceMs = 1200): Promise<void> {
     if (this.closed) return;
-    // Only active work gets grace. Starting inference during teardown can turn
-    // unavailable host services into a permanent failure note instead of replay.
+    // Only active work gets grace; pending work resumes after reactivation.
     const work = this.active ?? Promise.resolve();
     this.closed = true;
     this.maintenance = false;
@@ -143,9 +195,11 @@ export function helperRunner(ctx: Plugin.Context, pluginDir: string, scope: Scop
       "--collection", collection, "--command", JSON.stringify(command),
       ...(embeddingArgs(scope.root).length ? ["--default-onnx"] : []),
       ...(batch.initialize ? ["--initialize"] : []), ...(batch.maintenance ? ["--maintenance"] : []),
-    ], { cwd: scope.root, stdio: ["pipe", "pipe", "pipe"], env: { ...pythonEnv(), MEMSEARCH_NO_WATCH: "1", MEMSEARCH_DIR: join(scope.root, ".memsearch") } });
+    ], { cwd: scope.root, stdio: ["pipe", "pipe", "pipe"], env: { ...pythonEnv(), MEMSEARCH_NO_WATCH: "1", MEMSEARCH_DIR: join(scope.root, ".memsearch") }, windowsHide: true });
     let stopped = false;
     let done = false;
+    let pythonUnavailable = false;
+    let pending = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
       stopped = true;
@@ -162,10 +216,15 @@ export function helperRunner(ctx: Plugin.Context, pluginDir: string, scope: Scop
     lines.on("line", async line => {
       try {
         const request = JSON.parse(line);
-        if (request.type === "done") done = true;
+        if (request.type === "done") { done = true; pending = request.pending === true; }
+        if (request.type === "error" && request.code === "python_unavailable") pythonUnavailable = true;
         if (request.type !== "generate" || stopped) return;
         let response;
-        try { response = { text: await nativeText(ctx, request, signal, request.task === "summarize" ? 30_000 : 120_000) }; }
+        // The helper owns the configured summary budget and passes it per request;
+        // malformed or missing values keep the built-in defaults.
+        const timeoutMs = typeof request.timeout_ms === "number" && Number.isFinite(request.timeout_ms) && request.timeout_ms > 0
+          ? request.timeout_ms : request.task === "summarize" ? 30_000 : 120_000;
+        try { response = { text: await nativeText(ctx, request, signal, timeoutMs) }; }
         catch { response = signal.aborted ? { cancelled: true } : { error: "Native summary unavailable" }; }
         if (!stopped && !signal.aborted && !child.stdin.destroyed) child.stdin.write(JSON.stringify(response) + "\n");
       } catch { stop(); }
@@ -174,10 +233,11 @@ export function helperRunner(ctx: Plugin.Context, pluginDir: string, scope: Scop
       stopped = true;
       clearTimeout(deadline); clearTimeout(killTimer);
       signal.removeEventListener("abort", stop); lines.close();
-      if (error) reject(error); else resolve();
+      if (error) reject(error); else resolve({ pending });
     };
     child.on("error", () => finish(new Error("Capture helper could not start")));
-    child.on("close", code => finish(code === 0 && done && !signal.aborted ? undefined : new Error("Capture remains pending")));
+    child.on("close", code => finish(code === 0 && done && !signal.aborted ? undefined
+      : pythonUnavailable ? new PythonEnvironmentError() : new Error("Capture remains pending")));
     if (signal.aborted) stop();
   });
 }

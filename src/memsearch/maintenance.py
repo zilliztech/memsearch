@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ._maintenance_lock import file_lock as _file_lock
-from .compact import summarize_text
+from .compact import DEFAULT_OPENAI_MODEL, openai_chat_kwargs, summarize_text
 from .config import (
     LLMProviderConfig,
     MemSearchConfig,
@@ -352,14 +352,14 @@ def _run_openai_with_tools(
     client = openai.OpenAI(**kwargs)
     messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
     tools = [_openai_memory_tool_schema()]
-    chosen_model = model or "gpt-5-mini"
+    model_kwargs = openai_chat_kwargs(model or DEFAULT_OPENAI_MODEL)
     tool_call_count = 0
     for _ in range(MAX_TOOL_CALLS):
         resp = client.chat.completions.create(
-            model=chosen_model,
             messages=messages,
             tools=tools,
             tool_choice="auto",
+            **model_kwargs,
         )
         msg = resp.choices[0].message
         tool_calls = msg.tool_calls or []
@@ -383,10 +383,10 @@ def _run_openai_with_tools(
     # Preserve the normal closing request; retry only a proven incompatibility.
     try:
         resp = client.chat.completions.create(
-            model=chosen_model,
             messages=messages,
             tools=tools,
             tool_choice="none",
+            **model_kwargs,
         )
     except openai.APIStatusError as exc:
         if not _unsupported_tool_choice(exc):
@@ -399,7 +399,7 @@ def _run_openai_with_tools(
 
     # Keep the completed drill history, without adding unanswered tool calls
     # from the rejected closing response. Never execute more tools here.
-    resp = client.chat.completions.create(model=chosen_model, messages=messages)
+    resp = client.chat.completions.create(messages=messages, **model_kwargs)
     if resp.choices[0].message.tool_calls:
         raise RuntimeError(f"Memory maintenance final request returned tool calls without tools ({closing_failure})")
     return _openai_final_text(resp.choices[0])
@@ -546,8 +546,14 @@ def _run_gemini_with_tools(ctx: TaskContext, prompt: str, model: str | None, pro
     return resp.text or ""
 
 
-def run_memory_command(command: str, ctx: TaskContext) -> str:
-    """Run a restricted read-only memory command."""
+def run_memory_command(
+    command: str,
+    ctx: TaskContext,
+    *,
+    executor: Callable[[list[str], Path], str] | None = None,
+) -> str:
+    """Validate a read-only command, optionally using a host's scoped executor."""
+    execute = executor or _run_restricted
     if not command.strip():
         return "Error: empty command"
     if re.search(r"[|;&<>`$(){}]", command):
@@ -569,21 +575,21 @@ def run_memory_command(command: str, ctx: TaskContext) -> str:
         # memory roots (e.g. ~/.claude/projects), so the path check is skipped here;
         # the command itself is the boundary.
         if argv[1] == "transcript":
-            return _run_restricted(argv, ctx.project_dir)
+            return execute(argv, ctx.project_dir)
         checked = _validate_paths_in_args(argv[2:], allowed_roots, cwd=ctx.project_dir, allow_hash=True)
         if checked:
             return checked
-        return _run_restricted(argv, ctx.project_dir)
+        return execute(argv, ctx.project_dir)
     if executable in {"find", "grep"}:
         checked = _validate_paths_in_args(argv[1:], allowed_roots, cwd=ctx.project_dir, allow_hash=False)
         if checked:
             return checked
-        return _run_restricted(argv, ctx.project_dir)
+        return execute(argv, ctx.project_dir)
     if executable == "python3" and len(argv) >= 2 and argv[1].endswith("parse-transcript.py"):
         checked = _validate_paths_in_args(argv[1:], allowed_roots, cwd=ctx.project_dir, allow_hash=False)
         if checked:
             return checked
-        return _run_restricted(argv, ctx.project_dir)
+        return execute(argv, ctx.project_dir)
     return f"Error: command {executable!r} is not allowed"
 
 

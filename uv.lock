@@ -1481,7 +1481,7 @@ wheels = [
 
 [[package]]
 name = "memsearch"
-version = "0.4.26"
+version = "0.4.28"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

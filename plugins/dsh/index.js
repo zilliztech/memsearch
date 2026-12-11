@@ -315,7 +315,9 @@ function hasMemoryFiles(memoryDir) {
 
 /** Local YYYY-MM-DD date string. */
 function todayStr() {
-  return new Date().toISOString().slice(0, 10)
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
 /** Local HH:MM time string. */
@@ -347,19 +349,20 @@ function embeddingFlag(projectDir) {
 /** Fire-and-forget `memsearch index` refresh for a project. */
 function indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, milvusUri) {
   if (!existsSync(memoryDir)) return
-  // Detached indexing survives a headless session that exits after capture.
+  // Detach on POSIX so indexing can outlive a headless session. On Windows,
+  // keep windowsHide effective and keep the host alive until indexing finishes.
   const child = execCommand(memsearchCmd,
     ['index', memoryDir, ...embeddingFlag(projectDir), ...milvusUriFlag(milvusUri), '--default-collection', collection], {
     cwd: projectDir,
     timeout: 120000,
     maxBuffer: 4 * 1024 * 1024,
-    detached: true,
+    detached: process.platform !== 'win32',
     stdio: 'ignore',
     env: { ...process.env, MEMSEARCH_NO_WATCH: '1' },
   }, (error) => {
     if (error) ctx.logger.warn(`[memsearch] background index failed: ${error.message}`)
   })
-  child.unref()
+  if (process.platform !== 'win32') child.unref()
 }
 
 /**
@@ -381,13 +384,13 @@ function runMaintenance(ctx, projectDir, memsearchDir) {
     cwd: projectDir,
     timeout: MAINTENANCE_TIMEOUT_MS,
     maxBuffer: 4 * 1024 * 1024,
-    detached: true,
+    detached: process.platform !== 'win32',
     stdio: 'ignore',
     env: { ...process.env, MEMSEARCH_NO_WATCH: '1' },
   }, (error) => {
     if (error) ctx.logger.warn(`[memsearch] maintenance run failed: ${error.message}`)
   })
-  child.unref()
+  if (process.platform !== 'win32') child.unref()
 }
 
 // ---------------------------------------------------------------------------
@@ -618,21 +621,22 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
         return sendJson(res, 200, { ok: true, action, name, injected: true })
       }
       // install: background `memsearch skills install` to the resolved target.
-      // Detached + unref so the install survives the DSH process; the
-      // skill-filesystem watcher picks up the new SKILL.md automatically.
+      // Run independently of the UI; detach on POSIX and hide the console on
+      // Windows, keeping its host alive until installation finishes. The skill
+      // watcher picks up the new SKILL.md automatically.
       const projectDir = await projectDirForSession(sessionId)
       const target = resolveSkillInstallTarget(memsearchCmd, projectDir)
       const child = execCommand(memsearchCmd, ['skills', 'install', name, '--path', target], {
         cwd: projectDir,
         timeout: 60000,
         maxBuffer: 4 * 1024 * 1024,
-        detached: true,
+        detached: process.platform !== 'win32',
         stdio: 'ignore',
         env: { ...process.env, MEMSEARCH_NO_WATCH: '1' },
       }, (error) => {
         if (error) ctx.logger.warn(`[memsearch] skill install failed: ${error.message}`)
       })
-      child.unref()
+      if (process.platform !== 'win32') child.unref()
       return sendJson(res, 200, { ok: true, action, name, started: true, target })
     },
   })
