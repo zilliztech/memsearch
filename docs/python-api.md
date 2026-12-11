@@ -32,6 +32,7 @@ MemSearch(
     milvus_uri="~/.memsearch/milvus.db",
     milvus_token=None,
     collection="memsearch_chunks",
+    milvus_auto_compact_after=0,
     max_chunk_size=1500,
     overlap_lines=2,
     ignore_files=None,
@@ -51,6 +52,7 @@ MemSearch(
 | `milvus_uri` | `str` | `"~/.memsearch/milvus.db"` | Milvus connection URI — local `.db` path for Milvus Lite (Linux/macOS only), `http://host:port` for Milvus Server, or `https://*.zillizcloud.com` for Zilliz Cloud |
 | `milvus_token` | `str \| None` | `None` | Auth token for Milvus Server or Zilliz Cloud |
 | `collection` | `str` | `"memsearch_chunks"` | Milvus collection name. Use different names to isolate agents sharing the same backend |
+| `milvus_auto_compact_after` | `int` | `0` | Reclaim storage after this many deleted rows during indexing (0 disables). The CLI wires this from `milvus.auto_compact_after` (default 10000); see `memsearch vacuum` |
 | `max_chunk_size` | `int` | `1500` | Maximum chunk size in characters |
 | `overlap_lines` | `int` | `2` | Overlapping lines between adjacent chunks |
 | `ignore_files` | `list[str] \| None` | `None` | Ignore filenames discovered within each directory index root, for example `[".gitignore"]` |

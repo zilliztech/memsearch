@@ -118,6 +118,7 @@ def _cfg_to_memsearch_kwargs(
         "milvus_uri": cfg.milvus.uri,
         "milvus_token": cfg.milvus.token or None,
         "collection": cfg.milvus.collection,
+        "milvus_auto_compact_after": cfg.milvus.auto_compact_after,
         "max_chunk_size": cfg.chunking.max_chunk_size,
         "overlap_lines": cfg.chunking.overlap_lines,
         "ignore_files": _merge_unique(cfg.indexing.ignore_files, extra_ignore_files),
@@ -903,6 +904,95 @@ def summarize(plugin: str, agent_name: str) -> None:
         click.echo(summary)
 
 
+def _human_size(num_bytes: float) -> str:
+    """Format a byte count for humans (e.g. 2.3 MB)."""
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(num_bytes) < 1024 or unit == "TB":
+            return f"{num_bytes:.1f} {unit}" if unit != "B" else f"{num_bytes:.0f} B"
+        num_bytes /= 1024
+    return f"{num_bytes:.1f} TB"
+
+
+@cli.command()
+@click.option("--collection", "-c", default=None, help="Milvus collection name.")
+@click.option(
+    "--default-collection",
+    default=None,
+    help="Fallback collection name; explicit config and --collection take precedence.",
+)
+@click.option("--milvus-uri", default=None, help="Milvus connection URI.")
+@click.option("--milvus-token", default=None, help="Milvus auth token.")
+@click.option("--timeout", default=None, type=int, help="Seconds to wait for server-side compaction.")
+def vacuum(
+    collection: str | None,
+    default_collection: str | None,
+    milvus_uri: str | None,
+    milvus_token: str | None,
+    timeout: int | None,
+) -> None:
+    """Reclaim storage occupied by deleted chunks.
+
+    Deleted chunks stay in the collection's storage until compaction. On the
+    default local Milvus Lite database this rebuilds the .db file (SQLite
+    VACUUM) so the file actually shrinks; on Milvus Server / Zilliz Cloud it
+    triggers flush and server-side compaction.
+    """
+    from .store import MilvusStore, StorageReclaimError
+
+    cfg = _safe_resolve_config(
+        _build_cli_overrides(
+            collection=collection,
+            milvus_uri=milvus_uri,
+            milvus_token=milvus_token,
+        ),
+        default_overrides=_build_cli_overrides(collection=default_collection),
+    )
+    store = None
+    try:
+        store = MilvusStore(
+            uri=cfg.milvus.uri,
+            token=cfg.milvus.token or None,
+            collection=cfg.milvus.collection,
+            dimension=None,
+        )
+        click.echo(f"Reclaiming storage in collection '{cfg.milvus.collection}'...")
+        result = store.reclaim_storage(wait=True, timeout=float(timeout) if timeout is not None else 120.0)
+        db_path = store.local_db_path
+        if db_path is not None:
+            click.echo(f"Local database: {db_path}")
+        if result["mode"] == "sqlite_vacuum":
+            if "skipped" in result:
+                click.echo(f"Skipped: {result['skipped']}")
+            else:
+                before, after = result["size_before"], result["size_after"]
+                click.echo(
+                    f"Rebuilt database file: {_human_size(before)} -> {_human_size(after)} "
+                    f"(reclaimed {_human_size(before - after)})"
+                )
+        else:
+            state = result.get("state") or "in progress (check server for state)"
+            click.echo(f"Compaction job {result.get('job_id')} state: {state}")
+        stats = store.stats()
+        click.echo(f"Live chunks: {stats.live_rows}")
+        if stats.pending_reclaim_rows:
+            click.echo(
+                f"Deleted rows still pending server-side compaction: {stats.pending_reclaim_rows} "
+                f"(collection holds {stats.total_rows} rows)"
+            )
+    except CollectionNotFoundError as e:
+        click.echo(f"Error: {e}", err=True)
+        raise SystemExit(1) from None
+    except StorageReclaimError as e:
+        click.echo(f"Error: {e}", err=True)
+        raise SystemExit(1) from None
+    except MilvusException as e:
+        click.echo(f"Milvus error (code {e.code}): {e.message}", err=True)
+        raise SystemExit(1) from None
+    finally:
+        if store is not None:
+            store.close()
+
+
 @cli.command()
 @click.option("--collection", "-c", default=None, help="Milvus collection name.")
 @click.option(
@@ -937,8 +1027,16 @@ def stats(
             collection=cfg.milvus.collection,
             dimension=None,
         )
-        count = store.count()
-        click.echo(f"Total indexed chunks: {count}")
+        index_stats = store.stats()
+        click.echo(f"Total indexed chunks: {index_stats.live_rows}")
+        if index_stats.pending_reclaim_rows:
+            click.echo(
+                f"Deleted rows pending compaction: {index_stats.pending_reclaim_rows} "
+                f"(collection metadata holds {index_stats.total_rows} rows); run 'memsearch vacuum' to reclaim"
+            )
+        db_path = store.local_db_path
+        if db_path is not None and db_path.exists():
+            click.echo(f"Index database file: {db_path} ({_human_size(db_path.stat().st_size)})")
     except CollectionNotFoundError as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1) from None

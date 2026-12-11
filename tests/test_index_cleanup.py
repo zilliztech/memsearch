@@ -64,6 +64,9 @@ class InMemoryStore:
         self.deleted_sources.append(source)
         self._records_by_source.pop(source, None)
 
+    def maybe_auto_compact(self) -> None:
+        return None
+
 
 def make_memsearch(
     paths: list[str | Path],
@@ -301,3 +304,19 @@ async def test_index_with_report_captures_file_failures(tmp_path: Path) -> None:
     assert report.failed_files[0].path == str(bad)
     assert "RuntimeError: embedding provider failed" in report.failed_files[0].error
     assert str(good) in store.indexed_sources()
+
+
+def test_index_run_checks_auto_compact_once(tmp_path: Path):
+    """Each index_with_report run consults the store's reclamation threshold once."""
+    docs = write_note(tmp_path / "a.md", "# A\n\ncontent\n")
+    ms, store = make_memsearch([docs])
+    checks: list[bool] = []
+
+    def record() -> None:
+        checks.append(True)
+
+    store.maybe_auto_compact = record  # type: ignore[method-assign]
+    asyncio.run(ms.index_with_report())
+    assert len(checks) == 1
+    asyncio.run(ms.index_with_report())
+    assert len(checks) == 2

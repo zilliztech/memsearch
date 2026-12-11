@@ -49,7 +49,7 @@ def test_chunk_size_flag_appears_in_help(args: list[str]) -> None:
 
 @pytest.mark.parametrize(
     "command",
-    ["index", "search", "expand", "watch", "compact", "stats", "reset"],
+    ["index", "search", "expand", "watch", "compact", "stats", "reset", "vacuum"],
 )
 def test_collection_commands_expose_default_collection(command: str) -> None:
     result = CliRunner().invoke(cli, [command, "--help"])
