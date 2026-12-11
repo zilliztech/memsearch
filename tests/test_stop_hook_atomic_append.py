@@ -265,10 +265,10 @@ esac
 exit 0
 """,
     )
-    _write_executable(
-        bindir / "date",
-        '#!/usr/bin/env bash\ncase "${1:-}" in\n  +%Y-%m-%d) echo 2026-12-11 ;;\n'
-        '  +%H:%M) echo 12:34 ;;\n  *) /bin/date "$@" ;;\nesac\n',
+    # A function also takes precedence over date.exe in Git Bash on Windows.
+    env["BASH_FUNC_date%%"] = (
+        '() { case "${1:-}" in +%Y-%m-%d) builtin echo 2026-12-11 ;; '
+        '+%H:%M) builtin echo 12:34 ;; *) command date "$@" ;; esac; }'
     )
     env.update(
         MEMSEARCH_DIR=_bash_path(state),
