@@ -164,31 +164,79 @@ def _parse_codex(entries: list[dict[str, Any]]) -> list[Turn]:
     turns: list[Turn] = []
     pending: dict[str, ToolCall] = {}  # call_id -> ToolCall
     cur: Turn | None = None
+    previous_message: tuple[str, tuple[str, str, str, Any]] | None = None
     for obj in entries:
         ltype = obj.get("type")
         payload = obj.get("payload", {}) if isinstance(obj.get("payload"), dict) else {}
+        role = None
+        text = ""
         if ltype == "event_msg":
-            mtype = payload.get("type")
-            if mtype == "user_message":
-                text = str(payload.get("message", "")).strip()
-                if text:
-                    turns.append(Turn(role="user", text=text))
-                    cur = None
-            elif mtype == "agent_message":
-                text = str(payload.get("message", "")).strip()
-                if text:
-                    if cur is None:
-                        cur = Turn(role="assistant")
-                        turns.append(cur)
-                    cur.text += (("\n" if cur.text else "") + text).rstrip()
-        elif ltype == "response_item":
+            role = {"user_message": "user", "agent_message": "assistant"}.get(payload.get("type"))
+            if isinstance(payload.get("message"), str):
+                text = payload["message"].strip()
+        elif ltype == "response_item" and payload.get("type") == "message":
+            role = payload.get("role")
+            if role not in ("user", "assistant"):
+                role = None
+            content = payload.get("content", [])
+            if isinstance(content, str):
+                text = content.strip()
+            elif isinstance(content, list):
+                block_types = {"user": ("input_text", "text"), "assistant": ("output_text", "text")}
+                text = "\n".join(
+                    b["text"].strip()
+                    for b in content
+                    if isinstance(b, dict)
+                    and b.get("type") in block_types.get(role, ())
+                    and isinstance(b.get("text"), str)
+                    and b["text"].strip()
+                )
+
+        if role in ("user", "assistant") and text:
+            message_id = next(
+                (
+                    payload[k]
+                    for k in ("id", "item_id", "message_id", "client_id")
+                    if isinstance(payload.get(k), str) and payload[k]
+                ),
+                "",
+            )
+            identity = (role, message_id, text, payload.get("phase"))
+            # Some rollouts serialize a message in both schemas. Match explicit
+            # IDs so repeated conversational text remains intact.
+            duplicate = (
+                previous_message is not None
+                and previous_message[0] != ltype
+                and bool(message_id)
+                and previous_message[1] == identity
+            )
+            previous_message = (ltype, identity)
+            if duplicate:
+                continue
+            if role == "user":
+                turns.append(Turn(role="user", uuid=message_id, text=text))
+                cur = None
+            else:
+                if cur is None:
+                    cur = Turn(role="assistant", uuid=message_id)
+                    turns.append(cur)
+                elif not cur.uuid:
+                    cur.uuid = message_id
+                cur.text += (("\n" if cur.text else "") + text).rstrip()
+            continue
+
+        previous_message = None
+        if ltype == "response_item":
             itype = payload.get("type")
-            if itype == "function_call":
-                args = payload.get("arguments", "")
-                try:
-                    parsed = json.loads(args) if isinstance(args, str) else args
-                except json.JSONDecodeError:
-                    parsed = args
+            if itype in ("function_call", "custom_tool_call"):
+                if itype == "custom_tool_call":
+                    parsed = payload.get("input", "")
+                else:
+                    args = payload.get("arguments", "")
+                    try:
+                        parsed = json.loads(args) if isinstance(args, str) else args
+                    except json.JSONDecodeError:
+                        parsed = args
                 tc = ToolCall(name=payload.get("name", "tool"), command=_render_tool_input(parsed))
                 if cur is None:
                     cur = Turn(role="assistant")
@@ -196,11 +244,13 @@ def _parse_codex(entries: list[dict[str, Any]]) -> list[Turn]:
                 cur.tools.append(tc)
                 if payload.get("call_id"):
                     pending[payload["call_id"]] = tc
-            elif itype == "function_call_output":
+            elif itype in ("function_call_output", "custom_tool_call_output"):
                 tc = pending.pop(payload.get("call_id", ""), None)
                 if tc is not None:
                     out = payload.get("output", "")
-                    tc.output = _clip(out if isinstance(out, str) else json.dumps(out, ensure_ascii=False))
+                    tc.output = _clip(
+                        out if isinstance(out, str) else (_as_text(out) or json.dumps(out, ensure_ascii=False))
+                    )
     return turns
 
 
