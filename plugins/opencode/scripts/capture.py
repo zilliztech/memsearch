@@ -37,6 +37,7 @@ DEFAULT_SUMMARIZE_TIMEOUT = 30
 MAX_SUMMARIZE_TIMEOUT = 120
 # A persistently failing turn pauses its session instead of retrying on every
 # batch, so an overloaded provider is not hammered during each capture.
+SUMMARIZE_RETRY_SECONDS = 30.0
 SUMMARIZE_COOLDOWN_FAILURES = 3
 SUMMARIZE_COOLDOWN_SECONDS = 300.0
 DEFERRAL_LOG_MAX_BYTES = 262144
@@ -134,11 +135,10 @@ def summarize(turn, cfg, command, root: str, native=native_request) -> str:
     try:
         settings = cfg.plugins.opencode.summarize
         text = turn.render()
-        try:
-            configured = int(settings.timeout_seconds)
-        except (TypeError, ValueError):
+        configured = settings.timeout_seconds
+        if isinstance(configured, bool) or not isinstance(configured, int) or configured <= 0:
             configured = DEFAULT_SUMMARIZE_TIMEOUT
-        timeout = min(max(configured, 1), MAX_SUMMARIZE_TIMEOUT)
+        timeout = min(configured, MAX_SUMMARIZE_TIMEOUT)
         provider = (settings.provider or "native").strip()
         if provider and provider != "native":
             result = subprocess.run(
@@ -233,14 +233,10 @@ class CaptureStore:
         return time.time() >= (row["next_attempt"] or 0.0)
 
     def defer_summarization(self, source, turn, reason: str):
-        """Record a retryable failure; the cursor stays behind the turn.
-
-        The first failures retry on the next batch; from the third consecutive
-        failure on, the turn pauses for SUMMARIZE_COOLDOWN_SECONDS.
-        """
+        """Keep a failed turn pending while later turns can advance the cursor."""
         row = self.pending(source, turn)
         failures = ((row["fail_count"] if row else 0) or 0) + 1
-        cooldown = SUMMARIZE_COOLDOWN_SECONDS if failures >= SUMMARIZE_COOLDOWN_FAILURES else 0.0
+        cooldown = SUMMARIZE_COOLDOWN_SECONDS if failures >= SUMMARIZE_COOLDOWN_FAILURES else SUMMARIZE_RETRY_SECONDS
         self.db.execute(
             "UPDATE v2_pending SET fail_count=?,next_attempt=? WHERE source=? AND session_id=? AND turn_id=?",
             (failures, time.time() + cooldown, source, turn.session_id, turn.turn_id),
@@ -276,7 +272,7 @@ class CaptureStore:
     def advance(self, source, session_id, seq):
         self.db.execute(
             """INSERT INTO v2_sessions VALUES(?,?,?)
-            ON CONFLICT(source,session_id) DO UPDATE SET cursor_seq=excluded.cursor_seq""",
+            ON CONFLICT(source,session_id) DO UPDATE SET cursor_seq=MAX(v2_sessions.cursor_seq, excluded.cursor_seq)""",
             (source, session_id, seq),
         )
         self.db.commit()
@@ -370,7 +366,7 @@ class CaptureStore:
         with self.db:
             self.db.execute(
                 """INSERT INTO v2_sessions VALUES(?,?,?) ON CONFLICT(source,session_id)
-                DO UPDATE SET cursor_seq=excluded.cursor_seq""",
+                DO UPDATE SET cursor_seq=MAX(v2_sessions.cursor_seq, excluded.cursor_seq)""",
                 (source, turn.session_id, turn.end_seq),
             )
             self.db.execute(
@@ -412,9 +408,11 @@ def capture_batch(conn, store, scope, db_path, summarizer, *, enabled=True, init
     store.db.commit()
     captured = 0
     deferred = 0
+    jobs = []
     for session_id in session_ids(conn, scope):
         row = session_row(conn, session_id, scope)
         cursor = store.cursor(source, session_id)
+        cutoff = -1
         # Forked projections copy settled history at its original sequence numbers.
         if row["fork_session_id"] and row["fork_boundary"]:
             boundary = json.loads(row["fork_boundary"])
@@ -441,43 +439,61 @@ def capture_batch(conn, store, scope, db_path, summarizer, *, enabled=True, init
                 ]
                 cutoff = max(copied, default=-1)
             cursor = max(cursor, cutoff)
-        turns = build_turns(conn, session_id, cursor)
-        for turn in turns:
+        # A failed summary can remain behind the cursor after later turns finish.
+        # Rewind only to pending user messages still in this session projection.
+        scan_cursor = cursor
+        for pending in store.db.execute(
+            "SELECT turn_id FROM v2_pending WHERE source=? AND session_id=? AND end_seq<=?",
+            (source, session_id, cursor),
+        ):
+            message = conn.execute(
+                "SELECT seq FROM session_message WHERE session_id=? AND id=? AND type='user'",
+                (session_id, pending["turn_id"]),
+            ).fetchone()
+            if message is not None:
+                scan_cursor = min(scan_cursor, max(cutoff, message[0] - 1))
+        for turn in build_turns(conn, session_id, scan_cursor):
+            pending = store.pending(source, turn)
+            if turn.end_seq <= cursor and pending is None:
+                continue
             if turn.status == "pending":
                 break
-            if turn.status == "discarded":
-                store.advance(source, session_id, turn.end_seq)
-                continue
-            pending = store.pending(source, turn)
-            if pending is None and store.anchored(session_id, turn.turn_id):
-                store.commit(source, turn)
-                continue
-            if not enabled:
-                break
-            pending = store.prepare(source, turn)
-            if pending["entry"] is None:
-                if not store.summarize_due(pending):
-                    # Cooling down after earlier failures; later turns keep
-                    # their journal order behind this one.
-                    break
-                try:
-                    summary = summarizer(turn)
-                except SummarizerUnavailable as exc:
-                    store.defer_summarization(source, turn, str(exc))
-                    deferred += 1
-                    break
-                store.stage_entry(source, turn, summary, db_path)
-                pending = store.pending(source, turn)
-            # Inference can outlive a session move or a projection update.
-            project_root.cache_clear()
-            session_row(conn, session_id, scope)
-            latest = next((t for t in build_turns(conn, session_id, cursor) if t.turn_id == turn.turn_id), None)
-            if latest is None or latest.status != "complete":
-                raise RuntimeError("Turn changed while summarizing; capture remains pending.")
-            store.prepare(source, latest)
-            store.append_prepared(pending)
+            # Finish saved appends across all sessions before changing the journal.
+            # New turns run before retries, so slow failures cannot starve new work.
+            priority = 0 if pending and pending["entry"] is not None else 2 if pending and pending["fail_count"] else 1
+            jobs.append((priority, scan_cursor, turn))
+    for _, scan_cursor, turn in sorted(jobs, key=lambda job: job[0]):
+        if turn.status == "discarded":
+            store.advance(source, turn.session_id, turn.end_seq)
+            continue
+        pending = store.pending(source, turn)
+        if pending is None and store.anchored(turn.session_id, turn.turn_id):
             store.commit(source, turn)
-            captured += 1
+            continue
+        if not enabled:
+            continue
+        pending = store.prepare(source, turn)
+        if pending["entry"] is None:
+            if not store.summarize_due(pending):
+                continue
+            try:
+                summary = summarizer(turn)
+            except SummarizerUnavailable as exc:
+                store.defer_summarization(source, turn, str(exc))
+                deferred += 1
+                continue
+            store.stage_entry(source, turn, summary, db_path)
+            pending = store.pending(source, turn)
+        # Inference can outlive a session move or a projection update.
+        project_root.cache_clear()
+        session_row(conn, turn.session_id, scope)
+        latest = next((t for t in build_turns(conn, turn.session_id, scan_cursor) if t.turn_id == turn.turn_id), None)
+        if latest is None or latest.status != "complete":
+            raise RuntimeError("Turn changed while summarizing; capture remains pending.")
+        store.prepare(source, latest)
+        store.append_prepared(pending)
+        store.commit(source, turn)
+        captured += 1
     if deferred:
         emit({"type": "summarize_deferred", "turns": deferred})
     return source, captured
@@ -566,7 +582,15 @@ def main():
             if args.initialize:
                 # Baseline before enabling prompt hooks; recovery/index/maintenance
                 # run in the next finite batch and cannot undo this boundary.
-                emit({"type": "done", "captured": 0})
+                emit(
+                    {
+                        "type": "done",
+                        "captured": 0,
+                        "pending": bool(
+                            store.db.execute("SELECT 1 FROM v2_pending WHERE source=? LIMIT 1", (source,)).fetchone()
+                        ),
+                    }
+                )
                 return 0
             dirty = store.db.execute("SELECT index_dirty FROM v2_sources WHERE source=?", (source,)).fetchone()[0]
             if dirty and store.memory.exists():
@@ -589,7 +613,8 @@ def main():
                     raise RuntimeError("Memory indexing failed; the journal is saved and indexing will retry.")
                 with store.db:
                     store.db.execute("UPDATE v2_sources SET index_dirty=0 WHERE source=?", (source,))
-        emit({"type": "done", "captured": count})
+            pending = bool(store.db.execute("SELECT 1 FROM v2_pending WHERE source=? LIMIT 1", (source,)).fetchone())
+        emit({"type": "done", "captured": count, "pending": pending})
         return 0
     except Cancelled:
         return 75

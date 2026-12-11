@@ -214,3 +214,90 @@ test("helper cancellation discards a late inference reply", async t => {
   await ready; abort.abort(); await rejected;
   finish({ text: "late" }); await tick();
 });
+
+test("recall interrupts slow capture, serializes queries and resumes pending work", { timeout: 3000 }, async () => {
+  let captures = 0;
+  let active = false;
+  let cancelled = 0;
+  const coordinator = new CaptureCoordinator(async (batch, signal) => {
+    if (batch.initialize) return;
+    captures++;
+    active = true;
+    try {
+      await new Promise<void>((_, reject) => signal.addEventListener("abort", () => {
+        cancelled++;
+        reject(new Error("cancelled"));
+      }, { once: true }));
+    } finally { active = false; }
+  });
+  await coordinator.initialize();
+  void coordinator.request();
+  await tick();
+  const order: string[] = [];
+  let release!: () => void;
+  const first = coordinator.recall(async warning => {
+    assert.equal(active, false);
+    assert.match(warning, /incomplete/);
+    order.push("first");
+    await new Promise<void>(resolve => { release = resolve; });
+    assert.equal(active, false);
+    return "old memory";
+  }, 10);
+  const second = coordinator.recall(async () => {
+    order.push("second");
+    assert.equal(active, false);
+    throw new Error("query failed");
+  }, 10);
+  const rejected = assert.rejects(second, /query failed/);
+  while (!release) await tick();
+  assert.equal(cancelled, 1);
+  void coordinator.request(true); // A timer/event cannot restart capture during query.
+  await tick();
+  assert.equal(captures, 1);
+  release();
+  assert.equal(await first, "old memory");
+  await rejected;
+  await tick();
+  assert.deepEqual(order, ["first", "second"]);
+  assert.equal(captures, 2);
+  assert.equal(coordinator.error, "");
+  await coordinator.close(0);
+});
+
+test("fast capture completes before recall and durable deferrals stay visible", async () => {
+  let deferred = true;
+  const coordinator = new CaptureCoordinator(async () => ({ pending: deferred }));
+  await coordinator.initialize();
+  assert.match(coordinator.status, /incomplete/);
+  deferred = false;
+  const captured = coordinator.request();
+  await tick();
+  await coordinator.recall(async warning => { assert.equal(warning, ""); });
+  await captured;
+  await coordinator.close(0);
+});
+
+test("recall waits for the real capture helper to exit before running its query", { timeout: 10000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "memsearch-recall-yield-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "scripts"));
+  writeFileSync(join(root, "scripts/capture.py"), `import json,os,sys\nopen("pid","w").write(str(os.getpid()))\nprint(json.dumps({"type":"generate","prompt":"fixture","model":"openai/test","task":"summarize"}),flush=True)\nsys.stdin.readline()\n`);
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const ctx = { generate: { text: () => { started(); return new Promise(() => {}); } } } as unknown as Plugin.Context;
+  const run = helperRunner(ctx, root, { root, projectID: "p" }, "unused", "unused", ["unused"]);
+  const coordinator = new CaptureCoordinator(async (batch, signal) => batch.initialize ? undefined : run(batch, signal));
+  try {
+    await coordinator.initialize();
+    void coordinator.request();
+    await ready;
+    const pid = Number(readFileSync(join(root, "pid"), "utf8"));
+    const result = await coordinator.recall(async warning => {
+      assert.match(warning, /incomplete/);
+      assert.throws(() => process.kill(pid, 0), /ESRCH|no such process/i);
+      await coordinator.close(0);
+      return "queried after helper exit";
+    }, 10);
+    assert.equal(result, "queried after helper exit");
+  } finally { await coordinator.close(0); }
+});

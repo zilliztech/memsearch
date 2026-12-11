@@ -168,28 +168,98 @@ def test_summarizer_failure_stays_pending_and_recovers(fixture, store):
     assert fixture.journals() == ""
     assert store.db.execute("SELECT entry FROM v2_pending").fetchone()[0] is None
     assert store.cursor(source, "session") == -1
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
     assert fixture.batch(store)[1] == 1
     assert store.db.execute("SELECT count(*) FROM v2_pending").fetchone()[0] == 0
 
 
-def test_later_turns_keep_journal_order_behind_a_failed_turn(fixture, store):
+def test_failed_turn_does_not_block_later_turns_and_recovers_after_restart(fixture, store):
     fixture.turn()
     fixture.turn(20)
     attempts = []
 
     def flaky(turn):
         attempts.append(turn.turn_id)
-        if len(attempts) == 1:
+        if turn.turn_id == "msg2":
             raise capture.SummarizerUnavailable("no usable summary output")
-        return "- Recovered."
+        return "- Later turn saved."
 
-    # The failing turn stops the session's scan, so its successor is not
-    # summarized ahead of it.
-    assert fixture.batch(store, flaky) == (capture.source_key(str(fixture.path), fixture.scope), 0)
-    assert attempts == ["msg2"]
-    assert fixture.batch(store, flaky)[1] == 2
-    journals = fixture.journals()
-    assert journals.index("turn:msg2") < journals.index("turn:msg22")
+    source, count = fixture.batch(store, flaky)
+    assert count == 1
+    assert attempts == ["msg2", "msg22"]
+    assert "turn:msg22" in fixture.journals()
+    assert "turn:msg2 " not in fixture.journals()
+    assert store.cursor(source, "session") == 35
+    # A cooling failed turn doesn't block another new turn or trigger new calls.
+    fixture.turn(40)
+    assert fixture.batch(store, flaky)[1] == 1
+    assert attempts == ["msg2", "msg22", "msg42"]
+    assert store.cursor(source, "session") == 55
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
+    store.close()
+    with contextlib.closing(capture.CaptureStore(str(fixture.root))) as restarted:
+        assert fixture.batch(restarted)[1] == 1
+        assert restarted.cursor(source, "session") == 55
+        assert restarted.db.execute("SELECT count(*) FROM v2_pending").fetchone()[0] == 0
+        assert fixture.batch(restarted, lambda _: pytest.fail("already captured"))[1] == 0
+    assert fixture.journals().count("<!-- session:") == 3
+
+
+def test_fresh_turns_precede_due_retries_and_cancellation_preserves_both(fixture, store):
+    fixture.turn()
+    fixture.batch(store, lambda _: (_ for _ in ()).throw(capture.SummarizerUnavailable("failed")))
+    fixture.turn(20)
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
+    attempts = []
+
+    def cancelled(turn):
+        attempts.append(turn.turn_id)
+        raise capture.Cancelled()
+
+    with pytest.raises(capture.Cancelled):
+        fixture.batch(store, cancelled)
+    assert attempts == ["msg22"]
+    assert store.cursor(capture.source_key(str(fixture.path), fixture.scope), "session") == -1
+    assert fixture.batch(store)[1] == 2
+    assert fixture.journals().count("<!-- session:") == 2
+
+
+def test_prepared_append_recovers_before_retries_across_sessions(fixture, store, monkeypatch):
+    fixture.turn()
+    fixture.session("z")
+    fixture.turn(session="z")
+    commit = store.commit
+    monkeypatch.setattr(store, "commit", lambda *_: (_ for _ in ()).throw(OSError("checkpoint fault")))
+
+    def summary(turn):
+        if turn.session_id == "session":
+            raise capture.SummarizerUnavailable("failed")
+        return "- Durable later-session summary."
+
+    with pytest.raises(OSError, match="checkpoint fault"):
+        fixture.batch(store, summary)
+    before = fixture.journals()
+    monkeypatch.setattr(store, "commit", commit)
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
+    assert fixture.batch(store)[1] == 2
+    assert fixture.journals().startswith(before)
+    assert fixture.journals().count("<!-- session:") == 2
+
+
+def test_retry_behind_cursor_respects_session_location_boundary(fixture, store):
+    fixture.turn()
+    fixture.batch(store, lambda _: (_ for _ in ()).throw(capture.SummarizerUnavailable("failed")))
+    fixture.row(18, "location-switched", {})
+    fixture.turn(20)
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
+    assert fixture.batch(store)[1] == 1
+    assert fixture.batch(store, lambda _: pytest.fail("old location"))[1] == 0
+    assert "turn:msg2 " not in fixture.journals()
 
 
 def test_repeated_failures_engage_a_cooldown_then_recover(fixture, store):
@@ -202,6 +272,11 @@ def test_repeated_failures_engage_a_cooldown_then_recover(fixture, store):
         assert fixture.batch(store, failing)[1] == 0
         row = store.db.execute("SELECT fail_count,next_attempt FROM v2_pending").fetchone()
         assert row["fail_count"] == expected_attempt
+        assert row["next_attempt"] > time.time()
+        assert fixture.batch(store, lambda _: pytest.fail("cooling down"))[1] == 0
+        if expected_attempt < 3:
+            store.db.execute("UPDATE v2_pending SET next_attempt=0")
+            store.db.commit()
     assert store.db.execute("SELECT next_attempt FROM v2_pending").fetchone()[0] > time.time()
     # While cooling down the summarizer is not called at all.
     assert fixture.batch(store, lambda _: pytest.fail("cooling down"))[1] == 0
@@ -553,7 +628,7 @@ def test_summary_timeout_config_bounds_and_routes(fixture, monkeypatch):
         return Result()
 
     monkeypatch.setattr(capture.subprocess, "run", empty_run)
-    for configured, expected in ((90, 90), (500, 120), (0, 1), ("garbage", 30)):
+    for configured, expected in ((90, 90), (500, 120), (0, 30), (-1, 30), (True, 30), (2.5, 30), ("garbage", 30)):
         cfg.plugins.opencode.summarize.timeout_seconds = configured
         with pytest.raises(capture.SummarizerUnavailable):
             capture.summarize(turn, cfg, ["unused"], str(fixture.root))

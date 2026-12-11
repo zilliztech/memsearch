@@ -332,7 +332,7 @@ def test_opencode_summarize_timeout_config_roundtrip(tmp_path: Path, monkeypatch
     monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
     monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", tmp_path / "nope.toml")
 
-    set_config_value("plugins.opencode.summarize.timeout_seconds", 90)
+    set_config_value("plugins.opencode.summarize.timeout_seconds", "90")
     cfg = resolve_config()
     assert cfg.plugins.opencode.summarize.timeout_seconds == 90
     assert get_config_value("plugins.opencode.summarize.timeout_seconds", cfg) == 90

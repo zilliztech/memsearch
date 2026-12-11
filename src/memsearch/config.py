@@ -38,6 +38,7 @@ _INT_FIELDS = {
     "recover_turns",
     "min_interval_ms",
     "max_input_chars",
+    "timeout_seconds",
 }
 _BOOL_FIELDS = {"enabled", "context_injection"}
 _LIST_FIELDS = {"paths", "ignore_files", "exclude"}
