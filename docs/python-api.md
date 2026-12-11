@@ -29,6 +29,9 @@ MemSearch(
     embedding_batch_size=0,
     embedding_base_url=None,
     embedding_api_key=None,
+    embedding_intra_op_threads=0,
+    embedding_inter_op_threads=0,
+    embedding_cpu_mem_arena=None,
     milvus_uri="~/.memsearch/milvus.db",
     milvus_token=None,
     collection="memsearch_chunks",
@@ -48,6 +51,9 @@ MemSearch(
 | `embedding_batch_size` | `int` | `0` | Max texts per embedding API call (0 = provider default) |
 | `embedding_base_url` | `str \| None` | `None` | OpenAI-compatible API base URL. Overrides `OPENAI_BASE_URL` env var |
 | `embedding_api_key` | `str \| None` | `None` | API key for the embedding provider. Overrides `OPENAI_API_KEY` env var |
+| `embedding_intra_op_threads` | `int` | `0` | ONNX intra-op thread-pool size (onnx provider only; 0 = onnxruntime default: one thread per core). Config/env fallback: `embedding.intra_op_threads` / `MEMSEARCH_EMBEDDING_INTRA_OP_THREADS` |
+| `embedding_inter_op_threads` | `int` | `0` | ONNX inter-op thread-pool size (onnx provider only; 0 = onnxruntime default). Config/env fallback: `embedding.inter_op_threads` / `MEMSEARCH_EMBEDDING_INTER_OP_THREADS` |
+| `embedding_cpu_mem_arena` | `bool \| None` | `None` | ONNX CPU memory arena (onnx provider only; None = onnxruntime default: enabled). Config/env fallback: `embedding.cpu_mem_arena` / `MEMSEARCH_EMBEDDING_CPU_MEM_ARENA` |
 | `milvus_uri` | `str` | `"~/.memsearch/milvus.db"` | Milvus connection URI — local `.db` path for Milvus Lite (Linux/macOS only), `http://host:port` for Milvus Server, or `https://*.zillizcloud.com` for Zilliz Cloud |
 | `milvus_token` | `str \| None` | `None` | Auth token for Milvus Server or Zilliz Cloud |
 | `collection` | `str` | `"memsearch_chunks"` | Milvus collection name. Use different names to isolate agents sharing the same backend |

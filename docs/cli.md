@@ -330,6 +330,9 @@ provider = "openai"
 | `embedding.batch_size` | int | `0` | Embedding batch size (0 = provider default) |
 | `embedding.base_url` | string | `""` | OpenAI-compatible API base URL (empty = SDK default) |
 | `embedding.api_key` | string | `""` | API key for embedding provider (supports `env:VAR_NAME` syntax) |
+| `embedding.intra_op_threads` | int | `0` | ONNX intra-op thread-pool size (0 = onnxruntime default: one thread per core); env fallback `MEMSEARCH_EMBEDDING_INTRA_OP_THREADS` |
+| `embedding.inter_op_threads` | int | `0` | ONNX inter-op thread-pool size (0 = onnxruntime default); env fallback `MEMSEARCH_EMBEDDING_INTER_OP_THREADS` |
+| `embedding.cpu_mem_arena` | bool | `null` | ONNX CPU memory arena (`null` = onnxruntime default: enabled; `false` trades speed for a smaller footprint); env fallback `MEMSEARCH_EMBEDDING_CPU_MEM_ARENA` |
 | `chunking.max_chunk_size` | int | `1500` | Maximum chunk size in characters |
 | `chunking.overlap_lines` | int | `2` | Number of overlapping lines between adjacent chunks |
 | `indexing.ignore_files` | list[string] | `[]` | Ignore filenames discovered within each directory index root; new `config init` files write `[".gitignore"]` |

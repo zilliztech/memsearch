@@ -65,6 +65,9 @@ class MemSearch:
         embedding_batch_size: int = 0,
         embedding_base_url: str | None = None,
         embedding_api_key: str | None = None,
+        embedding_intra_op_threads: int = 0,
+        embedding_inter_op_threads: int = 0,
+        embedding_cpu_mem_arena: bool | None = None,
         milvus_uri: str = "~/.memsearch/milvus.db",
         milvus_token: str | None = None,
         collection: str = "memsearch_chunks",
@@ -86,6 +89,9 @@ class MemSearch:
             batch_size=embedding_batch_size,
             base_url=embedding_base_url,
             api_key=embedding_api_key,
+            intra_op_threads=embedding_intra_op_threads,
+            inter_op_threads=embedding_inter_op_threads,
+            cpu_mem_arena=embedding_cpu_mem_arena,
         )
         self._store = MilvusStore(
             uri=milvus_uri,

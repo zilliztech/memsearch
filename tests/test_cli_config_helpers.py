@@ -87,6 +87,9 @@ def test_cfg_to_memsearch_kwargs_translates_resolved_config() -> None:
     cfg.embedding.batch_size = 32
     cfg.embedding.base_url = "http://embeddings.local"
     cfg.embedding.api_key = "env:LOCAL_KEY"
+    cfg.embedding.intra_op_threads = 2
+    cfg.embedding.inter_op_threads = 4
+    cfg.embedding.cpu_mem_arena = False
     cfg.milvus.uri = "http://milvus.local:19530"
     cfg.milvus.token = "milvus-token"
     cfg.milvus.collection = "team_notes"
@@ -108,6 +111,9 @@ def test_cfg_to_memsearch_kwargs_translates_resolved_config() -> None:
         "embedding_batch_size": 32,
         "embedding_base_url": "http://embeddings.local",
         "embedding_api_key": "env:LOCAL_KEY",
+        "embedding_intra_op_threads": 2,
+        "embedding_inter_op_threads": 4,
+        "embedding_cpu_mem_arena": False,
         "milvus_uri": "http://milvus.local:19530",
         "milvus_token": "milvus-token",
         "collection": "team_notes",

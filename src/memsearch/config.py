@@ -33,6 +33,8 @@ _INT_FIELDS = {
     "overlap_lines",
     "debounce_ms",
     "batch_size",
+    "intra_op_threads",
+    "inter_op_threads",
     "min_interval_hours",
     "min_occurrences",
     "recover_turns",
@@ -40,7 +42,7 @@ _INT_FIELDS = {
     "max_input_chars",
     "timeout_seconds",
 }
-_BOOL_FIELDS = {"enabled", "context_injection"}
+_BOOL_FIELDS = {"enabled", "context_injection", "cpu_mem_arena"}
 _LIST_FIELDS = {"paths", "ignore_files", "exclude"}
 
 # Project-local config is loaded from the repository being opened, so it must
@@ -50,6 +52,9 @@ _LIST_FIELDS = {"paths", "ignore_files", "exclude"}
 _PROJECT_CONFIG_ALLOWED_PATHS = {
     ("milvus", "collection"),
     ("embedding", "batch_size"),
+    ("embedding", "intra_op_threads"),
+    ("embedding", "inter_op_threads"),
+    ("embedding", "cpu_mem_arena"),
     ("chunking", "max_chunk_size"),
     ("chunking", "overlap_lines"),
     ("indexing", "ignore_files"),
@@ -72,6 +77,13 @@ class EmbeddingConfig:
     batch_size: int = 0  # 0 = use provider default
     base_url: str = ""  # OpenAI-compatible endpoint URL
     api_key: str = ""  # API key (supports "env:VAR_NAME" syntax)
+    # ONNX Runtime session tuning (onnx provider only). Defaults preserve the
+    # onnxruntime behavior of using every core with the CPU memory arena on;
+    # set them to cap resource usage on shared servers. Env fallbacks:
+    # MEMSEARCH_EMBEDDING_INTRA_OP_THREADS / _INTER_OP_THREADS / _CPU_MEM_ARENA.
+    intra_op_threads: int = 0  # 0 = onnxruntime default
+    inter_op_threads: int = 0  # 0 = onnxruntime default
+    cpu_mem_arena: bool | None = None  # None = onnxruntime default (enabled)
 
 
 @dataclass

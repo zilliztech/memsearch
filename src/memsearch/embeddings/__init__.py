@@ -65,6 +65,9 @@ def get_provider(
     batch_size: int = 0,
     base_url: str | None = None,
     api_key: str | None = None,
+    intra_op_threads: int = 0,
+    inter_op_threads: int = 0,
+    cpu_mem_arena: bool | None = None,
 ) -> EmbeddingProvider:
     """Instantiate an embedding provider by name.
 
@@ -81,6 +84,15 @@ def get_provider(
         Override the API base URL (currently only used by the openai provider).
     api_key:
         Override the API key (currently only used by the openai provider).
+    intra_op_threads:
+        ONNX Runtime intra-op thread-pool size (onnx provider only).
+        ``0`` keeps the onnxruntime default (one thread per core).
+    inter_op_threads:
+        ONNX Runtime inter-op thread-pool size (onnx provider only).
+        ``0`` keeps the onnxruntime default.
+    cpu_mem_arena:
+        Enable the ONNX Runtime CPU memory arena (onnx provider only).
+        ``None`` keeps the onnxruntime default (enabled).
     """
     if name not in _PROVIDERS:
         raise ValueError(f"Unknown embedding provider {name!r}. Available: {', '.join(sorted(_PROVIDERS))}")
@@ -107,6 +119,10 @@ def get_provider(
             kwargs["api_key"] = api_key
     elif name in ("jina", "mistral") and api_key:
         kwargs["api_key"] = api_key
+    elif name == "onnx":
+        kwargs["intra_op_threads"] = intra_op_threads
+        kwargs["inter_op_threads"] = inter_op_threads
+        kwargs["cpu_mem_arena"] = cpu_mem_arena
     return cls(**kwargs)
 
 
