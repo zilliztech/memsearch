@@ -159,9 +159,12 @@ for (const platform of ['native', 'win32', 'linux', 'darwin']) {
       const cp = require('node:child_process')
       const origSpawn = cp.spawn
       const calls = []
+      const children = []
       cp.spawn = function(cmd, args, opts) {
         calls.push({ args, detached: opts?.detached, windowsHide: opts?.windowsHide })
-        return origSpawn.call(this, cmd, args, opts)
+        const child = origSpawn.call(this, cmd, args, opts)
+        children.push(new Promise(resolve => child.once('close', resolve)))
+        return child
       }
       const { apply, runMaintenance, registerSkillReviewRoutes } = await import(${JSON.stringify(plugin)})
       const { detectPythonCmd } = await import(${JSON.stringify(new URL('./runtime.js', plugin).href)})
@@ -190,7 +193,10 @@ for (const platform of ['native', 'win32', 'linux', 'darwin']) {
       req.emit('data', JSON.stringify({ sessionId: 's1', name: 'sample-skill', action: 'install' }))
       req.emit('end')
       await done
-      await new Promise(resolve => setTimeout(resolve, 150))
+      // Wait for actual process exit before the parent removes the Windows cwd.
+      const guard = setTimeout(() => { throw new Error('background test children did not exit') }, 10000)
+      await Promise.all(children)
+      clearTimeout(guard)
       process.stdout.write(JSON.stringify(calls))
     `
     const stdout = execFileSync(process.execPath, ['--input-type=module', '--eval', probe], {
