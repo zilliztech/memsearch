@@ -195,14 +195,47 @@ ${CONTENT}"
     fi
   fi
 
-  {
-    echo "### $NOW"
-    if [ -n "$SESSION_ID" ]; then
-      echo "<!-- session:${SESSION_ID} rollout:${TRANSCRIPT_PATH} -->"
-    fi
-    printf '%s\n' "$SUMMARY" | _valid_utf8
-    echo ""
-  } >> "$MEMORY_FILE"
+  # Assemble the entry before appending to the shared daily file.
+  local SUMMARY_SAFE BLOCK
+  SUMMARY_SAFE=$(printf '%s' "$SUMMARY" | _valid_utf8)
+  BLOCK="### $NOW"$'\n'
+  if [ -n "$SESSION_ID" ]; then
+    BLOCK="${BLOCK}<!-- session:${SESSION_ID} rollout:${TRANSCRIPT_PATH} -->"$'\n'
+  fi
+  # Buffer stdin before one write to the shell's append-only descriptor.
+  python3 -c '
+import os, sys
+if os.name == "nt":
+    import msvcrt
+    msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+    msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
+entry = sys.stdin.buffer.read()
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    class Overlapped(ctypes.Structure):
+        _fields_ = [("internal", ctypes.c_size_t), ("internal_high", ctypes.c_size_t),
+                    ("offset", wintypes.DWORD), ("offset_high", wintypes.DWORD),
+                    ("event", wintypes.HANDLE)]
+
+    # Native children inherit a position, not the MSYS append flag. Request
+    # EOF in the write itself so concurrent processes cannot overwrite entries.
+    position = Overlapped(0, 0, 0xFFFFFFFF, 0xFFFFFFFF, None)
+    count = wintypes.DWORD()
+    write = ctypes.WinDLL("kernel32", use_last_error=True).WriteFile
+    write.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                      ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(Overlapped)]
+    write.restype = wintypes.BOOL
+    if not write(msvcrt.get_osfhandle(sys.stdout.fileno()), entry, len(entry),
+                 ctypes.byref(count), ctypes.byref(position)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    written = count.value
+else:
+    written = os.write(sys.stdout.fileno(), entry)
+if written != len(entry):
+    raise OSError("Incomplete memory entry append")
+' <<<"${BLOCK}${SUMMARY_SAFE}"$'\n' >> "$MEMORY_FILE"
 
   local _uri
   _uri="${MILVUS_URI:-$(_memsearch config get milvus.uri 2>/dev/null || echo "")}"
