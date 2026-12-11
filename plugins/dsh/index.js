@@ -349,7 +349,8 @@ function embeddingFlag(projectDir) {
 /** Fire-and-forget `memsearch index` refresh for a project. */
 function indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, milvusUri) {
   if (!existsSync(memoryDir)) return
-  // Detached indexing survives a headless session that exits after capture.
+  // Detach on POSIX so indexing can outlive a headless session. On Windows,
+  // keep windowsHide effective by starting without a detached console.
   const child = execCommand(memsearchCmd,
     ['index', memoryDir, ...embeddingFlag(projectDir), ...milvusUriFlag(milvusUri), '--default-collection', collection], {
     cwd: projectDir,
@@ -620,8 +621,8 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
         return sendJson(res, 200, { ok: true, action, name, injected: true })
       }
       // install: background `memsearch skills install` to the resolved target.
-      // Detached + unref so the install survives the DSH process; the
-      // skill-filesystem watcher picks up the new SKILL.md automatically.
+      // Run independently of the UI; detach on POSIX and hide the console on
+      // Windows. The skill watcher picks up the new SKILL.md automatically.
       const projectDir = await projectDirForSession(sessionId)
       const target = resolveSkillInstallTarget(memsearchCmd, projectDir)
       const child = execCommand(memsearchCmd, ['skills', 'install', name, '--path', target], {
@@ -656,7 +657,7 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
       // response is success regardless of whether a desktop is present; the
       // path is returned so the client can show it if nothing opens.
       const child = execFile('xdg-open', [dir], {
-        detached: process.platform !== 'win32',
+        detached: true,
         stdio: 'ignore',
         timeout: 10000,
       }, (error) => {
