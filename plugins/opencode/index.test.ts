@@ -119,7 +119,7 @@ core.cli()
     session: { get: async ({ sessionID }: { sessionID: string }) => { assert.equal(sessionID, "session"); return { projectID: "global", location: { directory: sessionRoot } }; } },
   } as unknown as Plugin.Context;
   let recovery = 0;
-  await registerTools(ctx, { root: project, projectID: "p", workspaceID: "ws" }, "fallback_collection", [python, cli], { recover: async () => { recovery++; writeFileSync(join(project, "recovered"), "yes"); return ""; } }, pluginDir, database);
+  await registerTools(ctx, { root: project, projectID: "p", workspaceID: "ws" }, "fallback_collection", [python, cli], { recall: async query => { recovery++; writeFileSync(join(project, "recovered"), "yes"); return query(""); } }, pluginDir, database);
   assert.deepEqual(tools.map(t => t.name), ["memory_search", "memory_get", "memory_transcript"]);
   const context = { sessionID: "session", signal: new AbortController().signal };
   const query = 'literal $(touch SHOULD_NOT_EXIST) " quotes';
@@ -210,6 +210,10 @@ test("V2 setup, completion event, finite capture, cleanup and fresh context work
   const toolList: any[] = []; const skillList: any[] = [];
   let emit!: (event: any) => void;
   let nativeCalls = 0;
+  let releaseSummary!: () => void;
+  let summaryStarted!: () => void;
+  const summaryReady = new Promise<void>(resolve => { summaryStarted = resolve; });
+  const summaryGate = new Promise<void>(resolve => { releaseSummary = resolve; });
   let queuedEvent: any;
   let disposed = 0;
   const registration = { dispose: async () => { disposed++; } };
@@ -238,6 +242,8 @@ test("V2 setup, completion event, finite capture, cleanup and fresh context work
       nativeCalls++;
       assert.equal(hooks.size, 2, "native inference must wait until setup registrations are ready");
       assert.match(prompt, /fixture user/);
+      summaryStarted();
+      await summaryGate;
       return { text: "- Lifecycle fixture captured." };
     } },
   } as unknown as Plugin.Context;
@@ -252,8 +258,21 @@ test("V2 setup, completion event, finite capture, cleanup and fresh context work
     insert.run("a", "assistant", 9, JSON.stringify({ content: [{ type: "text", text: "fixture answer" }], finish: "stop", time: { created: 1, streamed: 9, completed: 10 } }));
     insert.run("i", "idle", 15, JSON.stringify({ outcome: "succeeded" })); writer.close();
     emit({ type: "session.execution.succeeded", data: { sessionID: "session" } });
-    // This barrier also covers an event that reaches the plugin before its DB write.
-    await hooks.get("prompt")!({ sessionID: "session" });
+    await summaryReady;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        (async () => {
+          await hooks.get("prompt")!({ sessionID: "session" });
+          await hooks.get("context")!({ sessionID: "session", system: [] });
+        })(),
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("chat waited for summary")), 2000); }),
+      ]);
+    } finally { clearTimeout(timeout); releaseSummary(); }
+    // Capture is asynchronous; observe the durable journal before checking context.
+    for (let i = 0; i < 200 && !getRecentMemories(join(project, ".memsearch/memory")).includes("Lifecycle fixture captured"); i++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
     const input = { sessionID: "session", system: [{ type: "text", text: "host base" }] };
     await hooks.get("context")!(input);
     assert.match(input.system[0].text, /Lifecycle fixture captured/);
@@ -272,6 +291,10 @@ test("V2 setup, completion event, finite capture, cleanup and fresh context work
   queuedEvent = { type: "session.execution.succeeded", data: { sessionID: "session" } };
   const nextCleanup = await plugin.setup(ctx);
   try {
+    await hooks.get("prompt")!({ sessionID: "session" });
+    for (let i = 0; i < 200 && getRecentMemories(join(project, ".memsearch/memory")).split("Lifecycle fixture captured.").length - 1 < 2; i++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
     const input = { sessionID: "session", system: [] };
     await hooks.get("context")!(input);
     assert.match(JSON.stringify(input.system), /Lifecycle fixture captured/);

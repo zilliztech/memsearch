@@ -3,7 +3,7 @@ name: memory-recall
 description: "Search and recall relevant memories from past sessions via MemSearch. Use for past decisions, debugging notes, previous conversations, and project knowledge, especially when the context includes a MemSearch memory hint. Skip purely current-code questions or when the user asks to ignore memory."
 ---
 
-Search memories relevant to the user's current question. The plugin's tools resolve the requesting session's checkout and configured collection, and recover pending capture before recall.
+Search memories relevant to the user's current question. The plugin's tools resolve the requesting session's checkout and configured collection, and query saved memories while pending capture continues in the background. Results indicate when recent memories may still be incomplete.
 
 ## Steps
 

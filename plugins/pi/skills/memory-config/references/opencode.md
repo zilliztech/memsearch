@@ -107,10 +107,20 @@ runtime; do not combine the source entry with an npm entry or an old local plugi
 link. TOML changes apply on the next capture/recall/index/maintenance invocation.
 
 Completion events trigger a finite capture helper immediately; a 15-second
-recovery scan covers missed events. Pending capture/index work is replayed before
-prompt/context/search/expand. The host has a three-second shutdown limit, so a
+recovery scan covers missed events. Prompt/context hooks schedule recovery in the
+background. Search/expand give active capture one second to finish, then pause it
+to query saved memories, with a hint when results may be incomplete. Capture
+resumes after the query. The host has a three-second shutdown limit, so a
 short exit may leave work for the next activation; unconditional exit-time
 inference is not guaranteed. There is no detached V2 daemon to restart, and the
 plugin does not manage old daemon processes. Check `.memsearch/opencode-turns.db`
 V2 pending/progress tables and `.memsearch/.index-state.json` when diagnosing
 capture. Never delete state as a recall fallback.
+
+Failed summaries remain pending while later complete turns are saved. Retries
+wait 30 seconds, increasing to five minutes after three consecutive failures.
+Use `memsearch config set plugins.opencode.summarize.timeout_seconds 90` for a
+slower summarizer. The default is 30 seconds; positive integers are capped at
+120 and invalid values use the default. Check `.memsearch/summarize-deferred.log`
+for retry counts and generic failure reasons. Existing unavailable notes are
+preserved; raw dialogue is not written as a fallback.

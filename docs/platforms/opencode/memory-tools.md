@@ -12,7 +12,7 @@ Search first, evaluate relevance, then expand promising chunks. For a claim requ
 
 Omitting `db_path` uses the current host database already resolved by the plugin. Supplying it selects that explicit database, including when an anchor points to another database; copy the anchor's path exactly. A lookup failure in the selected database is reported without retrying against the default database. Session ownership remains mandatory in either case.
 
-Search and expansion attempt pending capture/index recovery first. A recovery diagnostic does not erase existing memories; older L1/L2 results remain useful. Transcript lookup reads the selected database directly and read-only, without requiring a sidecar or model inference. Its bounded rendering excludes tool output and reasoning.
+Search and expansion give active capture one second to finish, then pause it to query saved memories. Capture resumes after the query. Results carry a brief hint when summaries or indexing are pending. A recovery diagnostic does not erase existing memories; older L1/L2 results remain useful. Transcript lookup reads the selected database directly and read-only, without requiring a sidecar or model inference. Its bounded rendering excludes tool output and reasoning.
 
 If a referenced database, session or turn is absent, report that the original dialogue could not be verified. Search and expansion results can still provide useful context; distinguish those summaries from verified original dialogue.
 

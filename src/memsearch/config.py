@@ -38,6 +38,7 @@ _INT_FIELDS = {
     "recover_turns",
     "min_interval_ms",
     "max_input_chars",
+    "timeout_seconds",
 }
 _BOOL_FIELDS = {"enabled", "context_injection"}
 _LIST_FIELDS = {"paths", "ignore_files", "exclude"}
@@ -244,8 +245,28 @@ class PluginPiConfig(PluginPlatformConfig):
     index: PluginIndexConfig = field(default_factory=PluginIndexConfig)
 
 
+@dataclass
+class PluginOpenCodeSummarizeConfig(PluginSummarizeConfig):
+    """OpenCode summarization settings."""
+
+    # Per-summary budget in seconds for both provider and native routes. A
+    # summarizer failure is retryable, so an overrun defers the turn instead of
+    # writing a permanent placeholder; the helper bounds this at 120s.
+    timeout_seconds: int = 30
+
+
+@dataclass
+class PluginOpenCodeConfig(PluginPlatformConfig):
+    """Runtime knobs for the OpenCode plugin (``[plugins.opencode]``)."""
+
+    summarize: PluginOpenCodeSummarizeConfig = field(default_factory=PluginOpenCodeSummarizeConfig)
+
+
 # Platforms whose config table is richer than the shared ``PluginPlatformConfig``.
-_PLATFORM_CONFIG_CLASSES: dict[str, type[PluginPlatformConfig]] = {"pi": PluginPiConfig}
+_PLATFORM_CONFIG_CLASSES: dict[str, type[PluginPlatformConfig]] = {
+    "opencode": PluginOpenCodeConfig,
+    "pi": PluginPiConfig,
+}
 
 
 @dataclass
@@ -257,7 +278,7 @@ class PluginsConfig:
 
     claude_code: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
     codex: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
-    opencode: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
+    opencode: PluginOpenCodeConfig = field(default_factory=PluginOpenCodeConfig)
     openclaw: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
     dsh: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
     workbuddy: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)

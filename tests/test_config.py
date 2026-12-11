@@ -320,6 +320,27 @@ def test_plugin_summarize_provider_config_roundtrip(tmp_path: Path, monkeypatch:
     assert saved["plugins"]["codex"]["summarize"]["provider"] == "openai"
 
 
+def test_opencode_summarize_timeout_config_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """timeout_seconds is an OpenCode-specific summarize knob with a safe default."""
+    from memsearch.config import MemSearchConfig
+
+    assert MemSearchConfig().plugins.opencode.summarize.timeout_seconds == 30
+    # The shared summarize table keeps other platforms unchanged.
+    assert not hasattr(MemSearchConfig().plugins.claude_code.summarize, "timeout_seconds")
+
+    cfg_path = tmp_path / "config.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", tmp_path / "nope.toml")
+
+    set_config_value("plugins.opencode.summarize.timeout_seconds", "90")
+    cfg = resolve_config()
+    assert cfg.plugins.opencode.summarize.timeout_seconds == 90
+    assert get_config_value("plugins.opencode.summarize.timeout_seconds", cfg) == 90
+
+    saved = load_config_file(cfg_path)
+    assert saved["plugins"]["opencode"]["summarize"]["timeout_seconds"] == 90
+
+
 def test_plugin_maintenance_config_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Plugin maintenance tasks should be addressable by dotted keys."""
     cfg_path = tmp_path / "config.toml"

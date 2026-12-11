@@ -4,6 +4,7 @@ import contextlib
 import json
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -153,6 +154,203 @@ def test_cancel_leaves_pending_and_restart_summarizes_once(fixture, store):
     assert fixture.journals() == ""
     assert fixture.batch(store)[1] == 1
     assert store.db.execute("SELECT count(*) FROM v2_pending").fetchone()[0] == 0
+
+
+def test_summarizer_failure_stays_pending_and_recovers(fixture, store):
+    """A failed summary is retryable like shutdown: no placeholder is staged."""
+    fixture.turn()
+
+    def failing(_):
+        raise capture.SummarizerUnavailable("TimeoutExpired")
+
+    source, count = fixture.batch(store, failing)
+    assert count == 0
+    assert fixture.journals() == ""
+    assert store.db.execute("SELECT entry FROM v2_pending").fetchone()[0] is None
+    assert store.cursor(source, "session") == -1
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
+    assert fixture.batch(store)[1] == 1
+    assert store.db.execute("SELECT count(*) FROM v2_pending").fetchone()[0] == 0
+
+
+def test_failed_turn_does_not_block_later_turns_and_recovers_after_restart(fixture, store):
+    fixture.turn()
+    fixture.turn(20)
+    attempts = []
+
+    def flaky(turn):
+        attempts.append(turn.turn_id)
+        if turn.turn_id == "msg2":
+            raise capture.SummarizerUnavailable("no usable summary output")
+        return "- Later turn saved."
+
+    source, count = fixture.batch(store, flaky)
+    assert count == 1
+    assert attempts == ["msg2", "msg22"]
+    assert "turn:msg22" in fixture.journals()
+    assert "turn:msg2 " not in fixture.journals()
+    assert store.cursor(source, "session") == 35
+    # A cooling failed turn doesn't block another new turn or trigger new calls.
+    fixture.turn(40)
+    assert fixture.batch(store, flaky)[1] == 1
+    assert attempts == ["msg2", "msg22", "msg42"]
+    assert store.cursor(source, "session") == 55
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
+    store.close()
+    with contextlib.closing(capture.CaptureStore(str(fixture.root))) as restarted:
+        assert fixture.batch(restarted)[1] == 1
+        assert restarted.cursor(source, "session") == 55
+        assert restarted.db.execute("SELECT count(*) FROM v2_pending").fetchone()[0] == 0
+        assert fixture.batch(restarted, lambda _: pytest.fail("already captured"))[1] == 0
+    assert fixture.journals().count("<!-- session:") == 3
+
+
+def test_fresh_turns_precede_due_retries_and_cancellation_preserves_both(fixture, store):
+    fixture.turn()
+    fixture.batch(store, lambda _: (_ for _ in ()).throw(capture.SummarizerUnavailable("failed")))
+    fixture.turn(20)
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
+    attempts = []
+
+    def cancelled(turn):
+        attempts.append(turn.turn_id)
+        raise capture.Cancelled()
+
+    with pytest.raises(capture.Cancelled):
+        fixture.batch(store, cancelled)
+    assert attempts == ["msg22"]
+    assert store.cursor(capture.source_key(str(fixture.path), fixture.scope), "session") == -1
+    assert fixture.batch(store)[1] == 1
+    assert "turn:msg2 " not in fixture.journals()
+    assert fixture.batch(store)[1] == 1
+    assert fixture.journals().count("<!-- session:") == 2
+
+
+def test_prepared_append_recovers_before_retries_across_sessions(fixture, store, monkeypatch):
+    fixture.turn()
+    fixture.session("z")
+    fixture.turn(session="z")
+    commit = store.commit
+    monkeypatch.setattr(store, "commit", lambda *_: (_ for _ in ()).throw(OSError("checkpoint fault")))
+
+    def summary(turn):
+        if turn.session_id == "session":
+            raise capture.SummarizerUnavailable("failed")
+        return "- Durable later-session summary."
+
+    with pytest.raises(OSError, match="checkpoint fault"):
+        fixture.batch(store, summary)
+    before = fixture.journals()
+    monkeypatch.setattr(store, "commit", commit)
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
+    assert fixture.batch(store)[1] == 1
+    assert fixture.journals() == before
+    assert fixture.batch(store)[1] == 1
+    assert fixture.journals().startswith(before)
+    assert fixture.journals().count("<!-- session:") == 2
+
+
+def test_retry_backlog_yields_to_new_writes_and_attempts_one_oldest_due_turn(fixture, store):
+    fixture.turn()
+    fixture.turn(20)
+    attempts = []
+
+    def failing(turn):
+        attempts.append(turn.turn_id)
+        raise capture.SummarizerUnavailable("failed")
+
+    fixture.batch(store, failing)
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
+    fixture.turn(40)
+    attempts.clear()
+
+    def fresh_only(turn):
+        assert turn.turn_id == "msg42", "fresh writes must reach indexing before retrying old failures"
+        return "- Fresh summary."
+
+    assert fixture.batch(store, fresh_only)[1] == 1
+    assert "turn:msg42" in fixture.journals()
+    assert fixture.batch(store, failing)[1] == 0
+    assert attempts == ["msg2"]
+    assert fixture.batch(store, failing)[1] == 0
+    assert attempts == ["msg2", "msg22"]
+
+
+def test_retry_behind_cursor_respects_session_location_boundary(fixture, store):
+    fixture.turn()
+    fixture.batch(store, lambda _: (_ for _ in ()).throw(capture.SummarizerUnavailable("failed")))
+    fixture.row(18, "location-switched", {})
+    fixture.turn(20)
+    store.db.execute("UPDATE v2_pending SET next_attempt=0")
+    store.db.commit()
+    assert fixture.batch(store)[1] == 1
+    assert fixture.batch(store, lambda _: pytest.fail("old location"))[1] == 0
+    assert "turn:msg2 " not in fixture.journals()
+
+
+def test_repeated_failures_engage_a_cooldown_then_recover(fixture, store):
+    fixture.turn()
+
+    def failing(_):
+        raise capture.SummarizerUnavailable("TimeoutExpired")
+
+    for expected_attempt in (1, 2, 3):
+        assert fixture.batch(store, failing)[1] == 0
+        row = store.db.execute("SELECT fail_count,next_attempt FROM v2_pending").fetchone()
+        assert row["fail_count"] == expected_attempt
+        assert row["next_attempt"] > time.time()
+        assert fixture.batch(store, lambda _: pytest.fail("cooling down"))[1] == 0
+        if expected_attempt < 3:
+            store.db.execute("UPDATE v2_pending SET next_attempt=0")
+            store.db.commit()
+    assert store.db.execute("SELECT next_attempt FROM v2_pending").fetchone()[0] > time.time()
+    # While cooling down the summarizer is not called at all.
+    assert fixture.batch(store, lambda _: pytest.fail("cooling down"))[1] == 0
+    store.db.execute("UPDATE v2_pending SET next_attempt=?", (time.time() - 1,))
+    store.db.commit()
+    assert fixture.batch(store)[1] == 1
+
+
+def test_deferred_failures_are_visible_without_provider_detail(fixture, store, capsys):
+    fixture.turn()
+
+    def failing(_):
+        raise capture.SummarizerUnavailable("ValueError")
+
+    assert fixture.batch(store, failing)[1] == 0
+    captured = capsys.readouterr()
+    events = [json.loads(line) for line in captured.out.splitlines() if line.strip()]
+    assert {"type": "summarize_deferred", "turns": 1} in events
+    log = (Path(store.root) / ".memsearch/summarize-deferred.log").read_text(encoding="utf-8")
+    assert "turn=msg2 attempt=1 reason=ValueError" in log
+
+
+def test_legacy_pending_database_gains_failure_columns(tmp_path):
+    import sqlite3
+
+    root = tmp_path / "legacy-project"
+    (root / ".memsearch").mkdir(parents=True)
+    db = sqlite3.connect(root / ".memsearch/opencode-turns.db")
+    db.executescript(
+        """
+        CREATE TABLE v2_pending (
+            source TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+            end_seq INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+            journal TEXT, offset INTEGER, prefix_hash TEXT, entry BLOB,
+            PRIMARY KEY(source, session_id, turn_id));
+        INSERT INTO v2_pending VALUES('s','sess','t',1,'fp',NULL,NULL,NULL,NULL);
+        """
+    )
+    db.commit()
+    db.close()
+    with contextlib.closing(capture.CaptureStore(str(root))) as store:
+        row = store.db.execute("SELECT fail_count,next_attempt FROM v2_pending").fetchone()
+        assert row["fail_count"] == 0 and row["next_attempt"] == 0
 
 
 def test_append_survives_checkpoint_failure_without_repeat(fixture, store, monkeypatch):
@@ -425,19 +623,79 @@ def test_native_custom_prompt_bullet_validation_and_failure(fixture, tmp_path):
     fixture.turn()
     turn = reader.build_turns(fixture.conn, "session")[0]
 
-    def native(prompt, model, task):
+    def native(prompt, model, task, timeout_ms=None):
         assert prompt.startswith("CUSTOM OpenCode\n")
         assert model == "openai/title" and task == "summarize"
         return "preamble\n- 中文摘要\nnoise"
 
     assert capture.summarize(turn, cfg, [], str(fixture.root), native) == "- 中文摘要"
-    assert capture.summarize(turn, cfg, [], str(fixture.root), lambda *_: "raw text") == capture.UNAVAILABLE
-    assert (
+    with pytest.raises(capture.SummarizerUnavailable):
+        capture.summarize(turn, cfg, [], str(fixture.root), lambda *_: "raw text")
+    with pytest.raises(capture.SummarizerUnavailable) as raised:
         capture.summarize(
             turn, cfg, [], str(fixture.root), lambda *_: (_ for _ in ()).throw(ValueError("RAW_PRIVATE_ERROR"))
         )
-        == capture.UNAVAILABLE
-    )
+    # Only the exception class name is carried, never provider detail.
+    assert "ValueError" in str(raised.value)
+    assert "RAW_PRIVATE_ERROR" not in str(raised.value)
+
+
+def test_summary_timeout_config_bounds_and_routes(fixture, monkeypatch):
+    from memsearch.config import MemSearchConfig
+
+    cfg = MemSearchConfig()
+    cfg.plugins.opencode.summarize.provider = " custom-provider "
+    fixture.turn()
+    turn = reader.build_turns(fixture.conn, "session")[0]
+    seen = {}
+
+    def empty_run(command, **kwargs):
+        seen["timeout"] = kwargs["timeout"]
+
+        class Result:
+            returncode = 1
+            stdout = ""
+
+        return Result()
+
+    monkeypatch.setattr(capture.subprocess, "run", empty_run)
+    for configured, expected in ((90, 90), (500, 120), (0, 30), (-1, 30), (True, 30), (2.5, 30), ("garbage", 30)):
+        cfg.plugins.opencode.summarize.timeout_seconds = configured
+        with pytest.raises(capture.SummarizerUnavailable):
+            capture.summarize(turn, cfg, ["unused"], str(fixture.root))
+        assert seen["timeout"] == expected
+
+
+def test_plugin_with_older_core_keeps_default_summary_timeout(fixture):
+    from memsearch.config import MemSearchConfig, PluginPlatformConfig
+
+    cfg = MemSearchConfig()
+    cfg.plugins.opencode = PluginPlatformConfig()
+    fixture.turn()
+    turn = reader.build_turns(fixture.conn, "session")[0]
+
+    def native(prompt, model, task, timeout_ms):
+        assert timeout_ms == 30000
+        return "- Existing installation summarized."
+
+    assert capture.summarize(turn, cfg, [], str(fixture.root), native) == "- Existing installation summarized."
+
+
+def test_summary_timeout_config_reaches_native_requests(fixture):
+    from memsearch.config import MemSearchConfig
+
+    cfg = MemSearchConfig()
+    cfg.plugins.opencode.summarize.timeout_seconds = 90
+    fixture.turn()
+    turn = reader.build_turns(fixture.conn, "session")[0]
+    seen = {}
+
+    def native(prompt, model, task, timeout_ms=None):
+        seen["timeout_ms"] = timeout_ms
+        return "- ok"
+
+    assert capture.summarize(turn, cfg, [], str(fixture.root), native) == "- ok"
+    assert seen["timeout_ms"] == 90000
 
 
 @pytest.mark.parametrize(
@@ -474,10 +732,8 @@ def test_transcript_and_summary_size_bounds(fixture):
     assert len(turn.render()) <= 24000
     from memsearch.config import MemSearchConfig
 
-    assert (
+    with pytest.raises(capture.SummarizerUnavailable):
         capture.summarize(turn, MemSearchConfig(), [], str(fixture.root), lambda *_: "- " + "x" * 20000)
-        == capture.UNAVAILABLE
-    )
 
 
 def test_move_during_inference_cannot_append_to_old_project(fixture, store, tmp_path):
