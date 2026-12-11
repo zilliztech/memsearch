@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Protocol, runtime_checkable
 
 
@@ -57,6 +58,16 @@ _INSTALL_HINTS: dict[str, str] = {
     "onnx": 'pip install "memsearch[onnx]"  (or: uv add "memsearch[onnx]")',
 }
 
+# Cache of provider instances keyed by their full factory configuration.
+# Constructing a provider can be expensive (the onnx provider loads a model
+# into a fresh ``ort.InferenceSession``; the local provider loads a
+# sentence-transformers model), so a process serving several collections with
+# identical embedding settings shares one instance instead of loading one
+# model copy per ``MemSearch`` instance. Keyed on every argument that changes
+# construction (including ``api_key``) so distinct configurations never share.
+_provider_cache: dict[tuple[str, str | None, int, str | None, str | None], EmbeddingProvider] = {}
+_provider_cache_lock = threading.Lock()
+
 
 def get_provider(
     name: str = "openai",
@@ -81,33 +92,49 @@ def get_provider(
         Override the API base URL (currently only used by the openai provider).
     api_key:
         Override the API key (currently only used by the openai provider).
+
+    Instances are cached at module level and shared: repeated calls with the
+    same ``(name, model, batch_size, base_url, api_key)`` return the same
+    object. Pass distinct arguments (or construct the provider class
+    directly) when an isolated instance is required.
     """
     if name not in _PROVIDERS:
         raise ValueError(f"Unknown embedding provider {name!r}. Available: {', '.join(sorted(_PROVIDERS))}")
 
-    module_path, class_name = _PROVIDERS[name]
-    try:
-        import importlib
+    cache_key = (name, model, batch_size, base_url, api_key)
+    # The lock is held for the whole lookup + construction so concurrent
+    # initializers requesting the same configuration cannot each load their
+    # own model copy (construction is one-time init cost per configuration).
+    with _provider_cache_lock:
+        cached = _provider_cache.get(cache_key)
+        if cached is not None:
+            return cached
 
-        mod = importlib.import_module(module_path)
-    except ImportError as exc:
-        hint = _INSTALL_HINTS.get(name, "")
-        raise ImportError(f"Embedding provider {name!r} requires extra dependencies. Install with: {hint}") from exc
+        module_path, class_name = _PROVIDERS[name]
+        try:
+            import importlib
 
-    cls = getattr(mod, class_name)
-    kwargs: dict = {}
-    if model is not None:
-        kwargs["model"] = model
-    if batch_size > 0:
-        kwargs["batch_size"] = batch_size
-    if name == "openai":
-        if base_url:
-            kwargs["base_url"] = base_url
-        if api_key:
+            mod = importlib.import_module(module_path)
+        except ImportError as exc:
+            hint = _INSTALL_HINTS.get(name, "")
+            raise ImportError(f"Embedding provider {name!r} requires extra dependencies. Install with: {hint}") from exc
+
+        cls = getattr(mod, class_name)
+        kwargs: dict = {}
+        if model is not None:
+            kwargs["model"] = model
+        if batch_size > 0:
+            kwargs["batch_size"] = batch_size
+        if name == "openai":
+            if base_url:
+                kwargs["base_url"] = base_url
+            if api_key:
+                kwargs["api_key"] = api_key
+        elif name in ("jina", "mistral") and api_key:
             kwargs["api_key"] = api_key
-    elif name in ("jina", "mistral") and api_key:
-        kwargs["api_key"] = api_key
-    return cls(**kwargs)
+        provider = cls(**kwargs)
+        _provider_cache[cache_key] = provider
+        return provider
 
 
 __all__ = ["DEFAULT_MODELS", "EmbeddingProvider", "get_provider"]
