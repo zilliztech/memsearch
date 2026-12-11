@@ -70,6 +70,128 @@ def test_codex_rollout_extracts_function_call(tmp_path: Path) -> None:
     assert tools[0].output == "deployed"
 
 
+def test_codex_response_messages_and_custom_tools(tmp_path: Path) -> None:
+    """Current rollouts store dialogue in response items, not message events."""
+    rows = [
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-1"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": "host instructions"}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "id": "user-1",
+                "content": [
+                    {"type": "input_text", "text": "check the release"},
+                    {"type": "input_image", "image_url": "ignored"},
+                ],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "internal reasoning"}]},
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "name": "exec",
+                "call_id": "c1",
+                "input": 'await tools.exec_command({cmd: "memsearch --version"})',
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call_output",
+                "call_id": "c1",
+                "output": [{"type": "text", "text": "memsearch, version 0.4.29"}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "id": "assistant-1",
+                "phase": "final_answer",
+                "content": [
+                    {"type": "output_text", "text": "Release verified."},
+                    {"type": "output_text", "text": "The CLI is available."},
+                ],
+            },
+        },
+    ]
+    p = _write(tmp_path / "current-codex.jsonl", rows)
+    turns = tr.parse_transcript(p)
+    assert [(t.role, t.uuid, t.text) for t in turns] == [
+        ("user", "user-1", "check the release"),
+        ("assistant", "assistant-1", "Release verified.\nThe CLI is available."),
+    ]
+    assert turns[1].tools == [
+        tr.ToolCall("exec", 'await tools.exec_command({cmd: "memsearch --version"})', "memsearch, version 0.4.29")
+    ]
+    assert tr.select_turns(turns, "user-1", context=0) == [turns[0]]
+    assert "internal reasoning" not in tr.format_turns(turns)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_codex_dual_written_messages_are_not_repeated(tmp_path: Path, reverse: bool) -> None:
+    rows = []
+    for role, text in [("user", "release please"), ("assistant", "released")]:
+        pair = [
+            {
+                "type": "event_msg",
+                "payload": {
+                    "type": "user_message" if role == "user" else "agent_message",
+                    "id": role + "-1",
+                    "message": text,
+                },
+            },
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": role,
+                    "id": role + "-1",
+                    "content": [{"type": "input_text" if role == "user" else "output_text", "text": text}],
+                },
+            },
+        ]
+        rows.extend(reversed(pair) if reverse else pair)
+    turns = tr.parse_transcript(_write(tmp_path / "dual-codex.jsonl", rows))
+    assert [(t.role, t.text) for t in turns] == [("user", "release please"), ("assistant", "released")]
+
+
+@pytest.mark.parametrize("response_id", [None, "different-message"])
+def test_codex_preserves_repeated_text_without_matching_ids(tmp_path: Path, response_id: str | None) -> None:
+    rows = [
+        {"type": "event_msg", "payload": {"type": "user_message", "id": "first-message", "message": "retry"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "id": response_id,
+                "content": [{"type": "input_text", "text": "retry"}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]},
+        },
+    ]
+    turns = tr.parse_transcript(_write(tmp_path / "mixed-codex.jsonl", rows))
+    assert [(t.role, t.text) for t in turns] == [("user", "retry"), ("user", "retry"), ("assistant", "done")]
+
+
 def test_openclaw_format_extracts_tool_call(tmp_path: Path) -> None:
     p = _write(
         tmp_path / "o.jsonl",
