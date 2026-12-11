@@ -161,8 +161,11 @@ for (const platform of ['native', 'win32', 'linux', 'darwin']) {
       const calls = []
       const children = []
       cp.spawn = function(cmd, args, opts) {
-        calls.push({ args, detached: opts?.detached, windowsHide: opts?.windowsHide })
+        const call = { args, detached: opts?.detached, windowsHide: opts?.windowsHide, unref: false }
+        calls.push(call)
         const child = origSpawn.call(this, cmd, args, opts)
+        const unref = child.unref.bind(child)
+        child.unref = () => { call.unref = true; return unref() }
         children.push(new Promise(resolve => child.once('close', resolve)))
         return child
       }
@@ -221,23 +224,27 @@ for (const platform of ['native', 'win32', 'linux', 'darwin']) {
     for (const [label, call] of [['indexMemory', indexCall], ['runMaintenance', maintCall], ['skillInstall', installCall]]) {
       assert.equal(call.detached, expectDetached, `${label} detached mismatch`)
       assert.equal(call.windowsHide, true, `${label} windowsHide must remain true`)
+      assert.equal(call.unref, expectDetached, `${label} must keep Windows host alive until completion`)
     }
   })
 }
 
-test('background indexing completes after its host exits normally', async t => {
+test('background indexing stays asynchronous and completes across normal host shutdown', async t => {
   const root = fixture(t)
   const memoryDir = join(root, '.memsearch', 'memory')
   mkdirSync(memoryDir, { recursive: true })
   writeFileSync(join(memoryDir, '2026-11-30.md'), '# memory\n', 'utf8')
   const output = join(root, 'index-complete.json')
+  const continued = join(root, 'host-continued')
   const fakeCli = join(root, 'background-cli.cjs')
   writeFileSync(fakeCli, `
     if (process.argv[2] === 'index') {
       setTimeout(() => {
         let parentAlive = false
         try { process.kill(Number(process.env.MEMSEARCH_TEST_HOST_PID), 0); parentAlive = true } catch {}
-        require('node:fs').writeFileSync(${JSON.stringify(output)}, JSON.stringify({ parentAlive }))
+        const fs = require('node:fs')
+        const hostContinued = fs.existsSync(${JSON.stringify(continued)})
+        fs.writeFileSync(${JSON.stringify(output)}, JSON.stringify({ parentAlive, hostContinued }))
       }, 500)
     }
   `)
@@ -246,6 +253,8 @@ test('background indexing completes after its host exits normally', async t => {
     process.env.MEMSEARCH_TEST_HOST_PID = String(process.pid)
     apply({ logger: { warn() {}, debug() {} }, skills: { register() {}, registerProvider() {} }, on() {} },
       { captureEnabled: false, summarizeEnabled: false })
+    const { writeFileSync } = await import('node:fs')
+    writeFileSync(${JSON.stringify(continued)}, 'host continued while index was running')
   `
   execFileSync(process.execPath, ['--input-type=module', '--eval', probe], {
     cwd: root,
@@ -262,5 +271,6 @@ test('background indexing completes after its host exits normally', async t => {
     try { result = JSON.parse(readFileSync(output, 'utf8')); break } catch {}
     await new Promise(resolve => setTimeout(resolve, 50))
   }
-  assert.deepEqual(result, { parentAlive: false }, 'index child should finish after normal host exit')
+  assert.deepEqual(result, { parentAlive: process.platform === 'win32', hostContinued: true },
+    'Windows waits at normal exit; POSIX detaches; both continue working while indexing runs')
 })

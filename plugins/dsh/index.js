@@ -350,7 +350,7 @@ function embeddingFlag(projectDir) {
 function indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, milvusUri) {
   if (!existsSync(memoryDir)) return
   // Detach on POSIX so indexing can outlive a headless session. On Windows,
-  // keep windowsHide effective by starting without a detached console.
+  // keep windowsHide effective and keep the host alive until indexing finishes.
   const child = execCommand(memsearchCmd,
     ['index', memoryDir, ...embeddingFlag(projectDir), ...milvusUriFlag(milvusUri), '--default-collection', collection], {
     cwd: projectDir,
@@ -362,7 +362,7 @@ function indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, milvu
   }, (error) => {
     if (error) ctx.logger.warn(`[memsearch] background index failed: ${error.message}`)
   })
-  child.unref()
+  if (process.platform !== 'win32') child.unref()
 }
 
 /**
@@ -390,7 +390,7 @@ function runMaintenance(ctx, projectDir, memsearchDir) {
   }, (error) => {
     if (error) ctx.logger.warn(`[memsearch] maintenance run failed: ${error.message}`)
   })
-  child.unref()
+  if (process.platform !== 'win32') child.unref()
 }
 
 // ---------------------------------------------------------------------------
@@ -622,7 +622,8 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
       }
       // install: background `memsearch skills install` to the resolved target.
       // Run independently of the UI; detach on POSIX and hide the console on
-      // Windows. The skill watcher picks up the new SKILL.md automatically.
+      // Windows, keeping its host alive until installation finishes. The skill
+      // watcher picks up the new SKILL.md automatically.
       const projectDir = await projectDirForSession(sessionId)
       const target = resolveSkillInstallTarget(memsearchCmd, projectDir)
       const child = execCommand(memsearchCmd, ['skills', 'install', name, '--path', target], {
@@ -635,7 +636,7 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
       }, (error) => {
         if (error) ctx.logger.warn(`[memsearch] skill install failed: ${error.message}`)
       })
-      child.unref()
+      if (process.platform !== 'win32') child.unref()
       return sendJson(res, 200, { ok: true, action, name, started: true, target })
     },
   })
