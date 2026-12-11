@@ -5,11 +5,19 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from tests.test_claude_hooks import _write_claude_transcript, _write_executable
+import pytest
+
+from tests.test_claude_hooks import _write_claude_transcript
 
 SCRIPT = Path("plugins/codex/hooks/stop.sh")
+
+
+def _write_executable(path: Path, source: str) -> None:
+    path.write_text(source, encoding="utf-8", newline="\n")
+    path.chmod(0o755)
 
 
 def _bash_exe() -> str:
@@ -66,13 +74,11 @@ def _env(tmp_path: Path) -> dict[str, str]:
     for name in ("codex", "memsearch"):
         fake = fake_bin / name
         if not fake.exists():
-            fake.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-            fake.chmod(0o755)
+            _write_executable(fake, "#!/usr/bin/env bash\nexit 0\n")
     # Git Bash on Windows often lacks a working `python3`; hooks call python3 for JSON.
     if os.name == "nt":
         shim = fake_bin / "python3"
-        shim.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
-        shim.chmod(0o755)
+        _write_executable(shim, f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n')
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     path_parts = [str(fake_bin), *_git_bin_dirs(), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -178,6 +184,7 @@ def test_codex_stop_worker_entry_survives_interleaving_appender(tmp_path: Path) 
     assert "seam summary line" in "\n".join(entry)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="backslashes in this POSIX filename exercise literal path preservation")
 def test_claude_stop_hook_entry_survives_interleaving_appender(tmp_path: Path) -> None:
     home = tmp_path / "home"
     fake_bin = tmp_path / "bin"
@@ -220,3 +227,125 @@ def test_claude_stop_hook_entry_survives_interleaving_appender(tmp_path: Path) -
     assert entry[0] == "### 12:34"
     assert f"transcript:{transcript} -->" in entry[1]
     assert entry[2] == "- Captured a session summary."
+
+
+@pytest.mark.parametrize("padding", [32, 8192, 262144])
+def test_concurrent_hooks_keep_complete_entries(tmp_path: Path, padding: int) -> None:
+    """Run actual CC, WorkBuddy and Codex hooks with synchronized summaries."""
+    env = _env(tmp_path)
+    bindir = tmp_path / "bin"
+    state = tmp_path / "shared memory"
+    memory_dir = state / "memory"
+    memory_dir.mkdir(parents=True)
+    memory_file = memory_dir / "2026-12-11.md"
+    memory_file.write_bytes(b"# Existing memory\n\n")
+    release = tmp_path / "release"
+    summarizer = """#!/usr/bin/env bash
+[ "${1:-}" = "--help" ] && exit 0
+: > "$TEST_READY"
+for ((i=0; i<6000; i++)); do
+  [ -f "$TEST_RELEASE" ] && exec cat "$TEST_SUMMARY"
+  sleep 0.01
+done
+exit 1
+"""
+    for name in ("claude", "codex", "summary"):
+        _write_executable(bindir / name, summarizer)
+    _write_executable(
+        bindir / "memsearch",
+        """#!/usr/bin/env bash
+case "$1 $2" in
+  'config get') case "$3" in
+    embedding.provider) echo onnx ;;
+    plugins.workbuddy.summarize.provider) echo test ;;
+  esac ;;
+  'transcript '*) echo '{"turn":"turn-test","text":"[User]: record this"}' ;;
+  'summarize '*) exec summary ;;
+esac
+exit 0
+""",
+    )
+    _write_executable(
+        bindir / "date",
+        '#!/usr/bin/env bash\ncase "${1:-}" in\n  +%Y-%m-%d) echo 2026-12-11 ;;\n'
+        '  +%H:%M) echo 12:34 ;;\n  *) /bin/date "$@" ;;\nesac\n',
+    )
+    env.update(
+        MEMSEARCH_DIR=_bash_path(state),
+        CLAUDE_PROJECT_DIR=_bash_path(tmp_path),
+        CODEBUDDY_PROJECT_DIR=_bash_path(tmp_path),
+        TEST_RELEASE=_bash_path(release),
+    )
+    processes = []
+    expected = []
+    ready_paths = []
+    try:
+        for index in range(12):
+            platform = ("claude-code", "codex", "workbuddy")[index % 3]
+            session = f"session-{index:02d}"
+            transcript = tmp_path / f"{session}.jsonl"
+            _write_claude_transcript(transcript, turn_uuid="turn-test")
+            summary = f"- BEGIN {session} 中文 café \\t \\n %s\n- " + (f"{index:02d}" * padding)
+            summary += f"\n- END {session}"
+            summary_path = tmp_path / f"summary-{index}.txt"
+            summary_path.write_text(summary, encoding="utf-8", newline="\n")
+            ready = tmp_path / f"ready-{index}"
+            ready_paths.append(ready)
+            child_env = {**env, "TEST_READY": _bash_path(ready), "TEST_SUMMARY": _bash_path(summary_path)}
+            if platform == "codex":
+                work = tmp_path / f"work-{index}.json"
+                _write_work(
+                    work,
+                    memory_file=memory_file,
+                    now="12:34",
+                    session_id=session,
+                    user_question="question",
+                    last_msg="answer",
+                )
+                cmd = [_bash_exe(), str(SCRIPT), "--worker", _bash_path(work)]
+                anchor = f"<!-- session:{session} rollout:/tmp/{session}.jsonl -->"
+                stdin = ""
+            else:
+                cmd = [_bash_exe(), "plugins/claude-code/hooks/stop.sh"]
+                if platform == "workbuddy":
+                    cmd.append("workbuddy")
+                anchor = f"<!-- session:{session} turn:turn-test transcript:{_bash_path(transcript)} -->"
+                stdin = json.dumps({"cwd": _bash_path(tmp_path), "transcript_path": _bash_path(transcript)})
+            expected.append(f"### 12:34\n{anchor}\n{summary}\n\n".encode())
+            process = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=child_env,
+                text=True,
+                encoding="utf-8",
+            )
+            processes.append(process)
+            process.stdin.write(stdin)
+            process.stdin.close()
+            process.stdin = None
+
+        deadline = time.monotonic() + 60
+        while not all(path.exists() for path in ready_paths) and time.monotonic() < deadline:
+            if any(process.poll() is not None for process in processes):
+                break
+            time.sleep(0.02)
+        assert all(path.exists() for path in ready_paths), "a hook did not reach the summary barrier"
+        release.touch()
+        for process in processes:
+            stdout, stderr = process.communicate(timeout=60)
+            assert process.returncode == 0, (stdout, stderr)
+    finally:
+        release.touch()
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=10)
+
+    content = memory_file.read_bytes()
+    assert content.startswith(b"# Existing memory\n\n")
+    assert content.count(b"<!-- session:") == len(expected)
+    assert content.count(b"### 12:34\n") == len(expected)
+    for entry in expected:
+        assert content.count(entry) == 1, "a heading, anchor, or summary was split, overwritten, or duplicated"
