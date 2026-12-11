@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.metadata
+import os
+import time
 import logging
 import operator
 from pathlib import Path
@@ -92,6 +94,7 @@ class MilvusStore:
         dimension: int | None = 1536,
         description: str = "",
         _create_if_missing: bool = False,
+        lite_open_wait: float | None = None,
     ) -> None:
         is_local = not uri.startswith(("http", "tcp", "unix:"))
         resolved = str(Path(uri).expanduser()) if is_local else uri
@@ -105,6 +108,11 @@ class MilvusStore:
         self._dimension = dimension
         self._description = description
         self._collection_exists = False
+        self._lite_open_wait = (
+            lite_open_wait
+            if lite_open_wait is not None
+            else float(os.environ.get("MEMSEARCH_MILVUS_LITE_OPEN_WAIT", "15"))
+        )
 
         may_create = _create_if_missing and dimension is not None
         if may_create or not is_local or Path(resolved).exists():
@@ -112,7 +120,14 @@ class MilvusStore:
             self._ensure_collection(create_if_missing=may_create)
 
     def _connect(self, *, create_local_storage: bool) -> None:
-        """Connect to Milvus, creating a local parent only for an authorized write."""
+        """Connect to Milvus, creating a local parent only for an authorized write.
+
+        For local Milvus Lite, retry the open for a short bounded period when the
+        database is locked by another process (Milvus Lite uses a non-blocking
+        flock). This avoids immediate failures when hooks and search/index
+        overlap by design. The wait is controlled by ``lite_open_wait`` or the
+        ``MEMSEARCH_MILVUS_LITE_OPEN_WAIT`` environment variable (seconds, default 15).
+        """
         if self._client is not None:
             return
         if self._is_lite and create_local_storage:
@@ -120,12 +135,25 @@ class MilvusStore:
 
         from pymilvus import MilvusClient
 
-        try:
+        if not self._is_lite:
             self._client = MilvusClient(**self._connect_kwargs)
-        except Exception as exc:
-            if self._is_lite:
-                raise RuntimeError(_local_open_error_message(exc, self._resolved_uri, _milvus_lite_major())) from exc
-            raise
+            return
+
+        deadline = time.monotonic() + max(0.0, self._lite_open_wait)
+        interval = 0.25
+        last_exc: Exception | None = None
+        while True:
+            try:
+                self._client = MilvusClient(**self._connect_kwargs)
+                return
+            except Exception as exc:
+                last_exc = exc
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(interval, remaining))
+        assert last_exc is not None
+        raise RuntimeError(_local_open_error_message(last_exc, self._resolved_uri, _milvus_lite_major())) from last_exc
 
     def _ensure_collection(self, *, create_if_missing: bool = True) -> None:
         client = self._connected_client()
