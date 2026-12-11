@@ -1850,6 +1850,188 @@ def test_dist_info_version_resolves_symlinked_bin_without_gnu_readlink(tmp_path:
     assert result.stdout == "9.9.9"
 
 
+def _mise_install_with_symlinked_bin(tmp_path: Path) -> Path:
+    """Create a mise-style install where `bin/memsearch` is a symlink into a venv
+    (like the pipx/uv backends) and return the path `mise which` would print."""
+    venv_bin = _install_layout(tmp_path / "venv", "9.9.9")
+    _write_executable(venv_bin / "memsearch", "#!/usr/bin/env bash\nexit 0\n")
+    mise_bin = tmp_path / "mise-installs" / "memsearch" / "9.9.9" / "bin"
+    mise_bin.mkdir(parents=True)
+    (mise_bin / "memsearch").symlink_to(os.path.relpath(venv_bin / "memsearch", mise_bin))
+    return mise_bin / "memsearch"
+
+
+def _mise_shim_dirs(tmp_path: Path, mise_source: str) -> tuple[Path, Path]:
+    """Write a fake `mise` and a shim symlinked to it; return (shims, mise_dir)."""
+    mise_dir = tmp_path / "local-bin"
+    mise_dir.mkdir()
+    _write_executable(mise_dir / "mise", mise_source)
+    # ~/.local/share/mise/shims/memsearch -> ~/.local/bin/mise
+    shims = tmp_path / "shims-mise"
+    shims.mkdir()
+    (shims / "memsearch").symlink_to(mise_dir / "mise")
+    return shims, mise_dir
+
+
+@pytest.mark.parametrize(
+    "common_sh",
+    ["plugins/claude-code/hooks/common.sh", "plugins/codex/hooks/common.sh"],
+    ids=["claude-code", "codex"],
+)
+@pytest.mark.parametrize("mise_which_works", [True, False], ids=["mise-which", "mise-which-fails"])
+def test_dist_info_version_resolves_mise_shim_through_mise_which(
+    tmp_path: Path, common_sh: str, mise_which_works: bool
+) -> None:
+    """A mise shim is a symlink to the `mise` binary, so the install tree is
+    found by asking `mise which memsearch` instead of reading the shim's target.
+    The path it prints is itself a symlink into a venv and must be resolved."""
+    home = tmp_path / "home"
+    home.mkdir()
+    which_target = _mise_install_with_symlinked_bin(tmp_path)
+    which_body = f'echo "{which_target}"' if mise_which_works else "exit 1"
+    shims, mise_dir = _mise_shim_dirs(
+        tmp_path,
+        f"""#!/usr/bin/env bash
+if [ "$1" = "which" ] && [ "$2" = "memsearch" ]; then
+  {which_body}
+  exit 0
+fi
+exit 2
+""",
+    )
+
+    result = subprocess.run(
+        ["bash", "-c", 'source "$1" < /dev/null && _installed_version_from_dist_info', "bash", common_sh],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "HOME": str(home),
+            "PATH": f"{shims}:{mise_dir}:{os.environ['PATH']}",
+            "MEMSEARCH_DISABLE": "",
+        },
+        check=True,
+    )
+
+    assert result.stdout == ("9.9.9" if mise_which_works else "")
+
+
+@pytest.mark.parametrize(
+    ("common_sh", "project_env"),
+    [
+        ("plugins/claude-code/hooks/common.sh", "CLAUDE_PROJECT_DIR"),
+        ("plugins/codex/hooks/common.sh", "MEMSEARCH_PROJECT_DIR"),
+    ],
+    ids=["claude-code", "codex"],
+)
+def test_dist_info_version_asks_mise_from_project_dir(tmp_path: Path, common_sh: str, project_env: str) -> None:
+    """mise picks the tool version per directory, so `mise which` must run from
+    the project directory (like every other CLI call in the hooks), not from the
+    hook process's own cwd."""
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    which_target = _mise_install_with_symlinked_bin(tmp_path)
+    shims, mise_dir = _mise_shim_dirs(
+        tmp_path,
+        f"""#!/usr/bin/env bash
+# Only the project directory pins memsearch, as with a project-level mise.toml.
+if [ "$1" = "which" ] && [ "$2" = "memsearch" ] && [ "$(pwd -P)" = "{project.resolve()}" ]; then
+  echo "{which_target}"
+  exit 0
+fi
+exit 1
+""",
+    )
+
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1" < /dev/null && _installed_version_from_dist_info',
+            "bash",
+            str(Path(common_sh).resolve()),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=elsewhere,
+        env={
+            **os.environ,
+            "HOME": str(home),
+            "PATH": f"{shims}:{mise_dir}:{os.environ['PATH']}",
+            "MEMSEARCH_DISABLE": "",
+            project_env: str(project),
+        },
+        check=True,
+    )
+
+    assert result.stdout == "9.9.9"
+
+
+def test_claude_session_start_reads_version_from_mise_shim_without_cli_version(tmp_path: Path) -> None:
+    """With a mise shim first on PATH, SessionStart reads the version from
+    dist-info and does not spend a CLI start on `--version`."""
+    script = Path("plugins/claude-code/hooks/session-start.sh")
+    home = tmp_path / "home"
+    (home / ".memsearch").mkdir(parents=True)
+    (home / ".memsearch" / "config.toml").write_text("", encoding="utf-8")
+    (home / ".memsearch" / ".pypi-latest").write_text("9.9.9", encoding="utf-8")
+    (tmp_path / ".memsearch").mkdir()
+    call_log = tmp_path / "memsearch-calls.txt"
+
+    install_bin = _install_layout(tmp_path / "mise-installs" / "memsearch" / "9.9.9", "9.9.9")
+    _write_executable(
+        install_bin / "memsearch",
+        """#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$MEMSEARCH_CALL_LOG"
+if [ "$1" = "config" ] && [ "$2" = "list" ]; then
+  echo '{"embedding":{"provider":"onnx","model":"tiny"},"milvus":{"uri":"/tmp/x.db"}}'
+  exit 0
+fi
+if [ "$1" = "--version" ]; then
+  echo "memsearch, version 0.0.0-should-not-be-used"
+  exit 0
+fi
+exit 0
+""",
+    )
+
+    mise_dir = tmp_path / "local-bin"
+    mise_dir.mkdir()
+    _write_executable(
+        mise_dir / "mise",
+        f"""#!/usr/bin/env bash
+# Invoked through the shim, mise runs the real tool; otherwise it answers `which`.
+if [ "${{0##*/}}" = "memsearch" ]; then
+  exec "{install_bin / "memsearch"}" "$@"
+fi
+if [ "$1" = "which" ] && [ "$2" = "memsearch" ]; then
+  echo "{install_bin / "memsearch"}"
+  exit 0
+fi
+exit 2
+""",
+    )
+    shims = tmp_path / "shims-mise"
+    shims.mkdir()
+    (shims / "memsearch").symlink_to(mise_dir / "mise")
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    _write_executable(fake_bin / "curl", """#!/usr/bin/env bash\necho '{"info":{"version":"9.9.9"}}'\n""")
+
+    env = _session_start_env(tmp_path, home, fake_bin, call_log)
+    env["PATH"] = f"{shims}:{mise_dir}:{env['PATH']}"
+
+    result = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, check=True)
+
+    assert "v9.9.9" in json.loads(result.stdout)["systemMessage"]
+    calls = call_log.read_text(encoding="utf-8").splitlines() if call_log.exists() else []
+    assert "--version" not in calls
+
+
 def test_claude_session_start_resolves_symlinked_bin_without_gnu_readlink(tmp_path: Path) -> None:
     """The full SessionStart path works through a symlinked uv tool install
     without GNU readlink: version comes from dist-info (no --version call) and
