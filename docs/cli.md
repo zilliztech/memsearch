@@ -62,7 +62,10 @@ Higher-priority sources override lower-priority ones. Platform integrations use
 #### `memsearch config init`
 
 Launch an interactive wizard and write a TOML config file. Global mode walks
-through all configuration sections. Project mode writes only allowlisted local
+through all configuration sections. Plugin routing and maintenance are
+**opt-in**: choose which platforms to configure, then answer detailed questions
+for those platforms. Skipped sections keep their existing settings.
+Project mode writes only allowlisted local
 indexing keys to `.memsearch.toml`. Newly generated files explicitly enable
 `.gitignore` discovery with `indexing.ignore_files = [".gitignore"]`; upgrades
 never rewrite existing config files.
@@ -83,6 +86,7 @@ Writing to: /home/user/.memsearch/config.toml
 
 -- Embedding --
   Provider (openai/google/voyage/jina/mistral/ollama/local/onnx) [openai]:
+  Base URL (empty for default, or env:VAR_NAME) []:
   Model (empty for provider default) []:
 
 -- Chunking --
@@ -94,18 +98,40 @@ Writing to: /home/user/.memsearch/config.toml
 
 -- LLM (for memsearch compact) --
   Provider (empty/openai/anthropic/gemini) []:
+  Base URL (empty for default, or env:VAR_NAME) []:
   Model []:
 
 -- Plugin summarize routing --
   Leave provider empty/native to keep each plugin's current native summarizer.
-  Codex automatic summaries enabled [Y/n]:
-  Codex summarize provider []:
-  Codex summarize model []:
+  Only platforms you opt into are written; skipped platforms keep their current settings.
+  Configure Claude Code summarize routing? [y/N]:
+  Configure Codex summarize routing? [y/N]:
+  Configure OpenCode summarize routing? [y/N]:
+  Configure OpenClaw summarize routing? [y/N]:
+  Configure Antigravity summarize routing? [y/N]:
+  Configure Pi summarize routing? [y/N]: y
+  Pi automatic summaries enabled [Y/n]:
+  Pi summarize provider [native]:
+  Pi summarize model []:
 
 -- Advanced maintenance --
   Disabled by default. Configure provider/model if you enable these tasks.
-  Codex project review enabled [y/N]:
-  Codex user profile enabled [y/N]:
+  Disabled tasks skip their remaining settings and keep any existing values.
+  Configure advanced maintenance? [y/N]: y
+  Configure Claude Code maintenance? [y/N]:
+  Configure Codex maintenance? [y/N]:
+  Configure OpenCode maintenance? [y/N]:
+  Configure OpenClaw maintenance? [y/N]:
+  Configure Antigravity maintenance? [y/N]:
+  Configure Pi maintenance? [y/N]: y
+  Pi project review enabled [y/N]: y
+  Pi project review provider [native]:
+  Pi project review model []:
+  Pi project review min interval hours [24]:
+  Pi project review input dir [.memsearch/memory]:
+  Pi project review output file [.memsearch/PROJECT.md]:
+  Pi user profile enabled [y/N]:
+  Pi memory to skill enabled [y/N]:
 
 -- Prompts --
   Leave empty to use built-in defaults.
@@ -115,6 +141,23 @@ Writing to: /home/user/.memsearch/config.toml
 
 Config saved to /home/user/.memsearch/config.toml
 ```
+
+Summary configuration defaults to `y` for platforms with existing summary
+settings. Maintenance configuration defaults to `y` when a task is enabled,
+both for the overall section and for each platform. Answering `N` to a
+configuration question preserves that section. Within a selected platform,
+answering `N` to an **enabled** question disables the task, skips its remaining
+prompts, and preserves its provider, model, interval, and paths.
+
+If a config file contains invalid TOML, commands that read it report the file
+and the parser's error details:
+
+```bash
+$ memsearch config init
+Configuration error: Cannot parse /home/user/.memsearch/config.toml: Cannot declare ('plugins', 'pi', 'summarize') twice (at line 88, column 22)
+```
+
+Nothing is written until the file parses again.
 
 Create a project-level config:
 
@@ -227,12 +270,13 @@ prompt_file = ""
 
 [llm]
 provider = ""
+base_url = ""
 model = ""
 
 [llm.providers.openai]
 type = "openai"
-model = "gpt-5-mini"
 base_url = ""
+model = "gpt-6-luna"
 api_key = "env:OPENAI_API_KEY"
 
 [plugins.claude-code.summarize]
@@ -572,7 +616,7 @@ Use an LLM to compress all indexed chunks (or a subset) into a condensed markdow
 
 | Provider | Default Model |
 |----------|--------------|
-| `openai` | `gpt-5-mini` |
+| `openai` | `gpt-6-luna` |
 | `anthropic` | `claude-sonnet-5-5` |
 | `gemini` | `gemini-3-flash-preview` |
 

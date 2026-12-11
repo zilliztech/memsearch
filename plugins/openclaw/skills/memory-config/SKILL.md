@@ -30,11 +30,13 @@ matching your current environment:
 - OpenCode → `references/opencode.md`
 - DeepSeek Harness → `references/dsh.md`
 - Antigravity → `references/antigravity.md`
+- Pi → `references/pi.md`
 
 If you are unsure which agent you are, check these environment markers:
 `DSH_HOME`/`~/.dsh` → DeepSeek Harness; `CODEX_HOME`/`~/.codex` → Codex;
 `~/.openclaw` → OpenClaw; `~/.config/opencode` → OpenCode;
-`CODEBUDDY_PLUGIN_ROOT` in WorkBuddy → WorkBuddy; `CLAUDE_PLUGIN_ROOT` in Claude Code → Claude Code.
+`CODEBUDDY_PLUGIN_ROOT` in WorkBuddy → WorkBuddy; `CLAUDE_PLUGIN_ROOT` in Claude Code → Claude Code;
+`~/.pi/agent` → Pi.
 
 Read that platform file before performing platform-specific diagnosis or
 configuration. Do not read the other platform files.
@@ -168,7 +170,7 @@ Common provider examples:
 ```toml
 [llm.providers.openai]
 type = "openai"
-model = "gpt-5-mini"
+model = "gpt-6-luna"
 api_key = "env:OPENAI_API_KEY"
 
 [llm.providers.anthropic]
@@ -186,7 +188,8 @@ Model guidance:
 
 - Normal turn summaries can use small/fast models. See your platform reference file for the native summarize default.
 - Advanced maintenance needs better judgment. See your platform reference file for the native maintenance default.
-- For API providers, defaults are `openai -> gpt-5-mini`, `anthropic -> claude-sonnet-5-5`, and `gemini -> gemini-3-flash-preview`.
+- For API providers, defaults are `openai -> gpt-6-luna`, `anthropic -> claude-sonnet-5-5`, and `gemini -> gemini-3-flash-preview`.
+- MemSearch sends `reasoning_effort="none"` for `gpt-6-luna` summaries and maintenance, which supports Chat Completions function calls. Explicit model settings take precedence; update any retired model pinned in the task, named provider, `llm.model`, or legacy `compact.llm_model` setting when helping users migrate.
 - If quality matters more than cost for maintenance, set `plugins.<platform>.project_review.model` and `plugins.<platform>.user_profile.model` explicitly.
 
 Advanced maintenance runs after the plugin wakes it, only when enabled, journal input changed, and `min_interval_hours` elapsed. `PROJECT.md` and `USER.md` are maintenance artifacts by default and are not automatically indexed.

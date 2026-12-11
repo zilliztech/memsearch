@@ -22,4 +22,10 @@ Tools are available independently of these Skills. OpenCode lists the Skills for
 
 ## Troubleshooting
 
+If startup reports that MemSearch is unavailable in the helper's Python environment,
+set `MEMSEARCH_PYTHON` to the Python executable in the environment containing
+MemSearch, then restart OpenCode. This is useful for pipx installs with a custom
+`memsearch` shell wrapper. With `uv` on `PATH`, the helper can provision its Python
+environment automatically.
+
 For loading or transcript errors, check the actual loaded plugin and OpenCode versions, then the anchor's database path and session/turn. Plugin 0.4.0 supports OpenCode `>=2.0.32 <3`; OpenCode 1.x users can pin `@zilliz/memsearch-opencode@0.3.17` in their `plugin` array. If earlier conversations need migration, follow [OpenCode's migration guide](https://opencode.ai/v2/docs/migrate-v1); MemSearch leaves that database and the Markdown anchors unchanged.

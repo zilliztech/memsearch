@@ -95,7 +95,7 @@ Embedding, Milvus, and provider settings continue to live in the shared MemSearc
 
 ```bash
 memsearch config set llm.providers.openai.type openai
-memsearch config set llm.providers.openai.model gpt-5-mini
+memsearch config set llm.providers.openai.model gpt-6-luna
 memsearch config set llm.providers.openai.api_key env:OPENAI_API_KEY
 memsearch config set plugins.dsh.summarize.provider openai
 ```

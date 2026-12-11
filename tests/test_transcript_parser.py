@@ -159,3 +159,230 @@ def test_render_is_capped(tmp_path: Path) -> None:
     out = tr.format_turns(tr.parse_transcript(_write(tmp_path / "big.jsonl", rows)))
     assert len(out) <= tr.MAX_RENDER_CHARS + 80
     assert "truncated" in out
+
+
+# --- Pi (pi-coding-agent) logs share the OpenClaw reader -------------------
+
+_PI_HEADER = {
+    "type": "session",
+    "version": 3,
+    "id": "0f3a1c2e-aaaa-bbbb-cccc-1234567890ab",
+    "timestamp": "2026-12-03T06:20:00.000Z",
+    "cwd": "/repo",
+}
+
+
+def _pi_message(entry_id: str, parent_id: str | None, message: dict, ts: str = "2026-12-03T06:21:00.000Z") -> dict:
+    return {"type": "message", "id": entry_id, "parentId": parent_id, "timestamp": ts, "message": message}
+
+
+def _pi_session(entries: list[dict], header: dict | None = None) -> list[dict]:
+    return [header or dict(_PI_HEADER), *entries]
+
+
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_pi_session_header_uses_the_shared_openclaw_reader(tmp_path: Path, version: int) -> None:
+    """A Pi header must not select a Pi-only parser: OpenClaw logs carry the
+    same header, so both are read by the same shape-based reader."""
+    p = _write(
+        tmp_path / f"pi-v{version}.jsonl",
+        _pi_session(
+            [_pi_message("aaaaaaaa", None, {"role": "user", "content": "hi"})], dict(_PI_HEADER, version=version)
+        ),
+    )
+    assert tr.detect_format(tr._load_jsonl(p)) == "openclaw"
+
+
+def test_pi_extracts_text_tool_call_and_result(tmp_path: Path) -> None:
+    p = _write(
+        tmp_path / "pi.jsonl",
+        _pi_session(
+            [
+                _pi_message("u0a1b2c3", None, {"role": "user", "content": "why is the lock racy?"}),
+                _pi_message(
+                    "a1020304",
+                    "u0a1b2c3",
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "thinking": "internal reasoning"},
+                            {"type": "text", "text": "Let me check the tests."},
+                            {
+                                "type": "toolCall",
+                                "id": "call_1",
+                                "name": "bash",
+                                "arguments": {"command": "uv run python -m pytest tests/test_store.py -q"},
+                            },
+                        ],
+                        "stopReason": "toolUse",
+                    },
+                ),
+                _pi_message(
+                    "t1020305",
+                    "a1020304",
+                    {
+                        "role": "toolResult",
+                        "toolCallId": "call_1",
+                        "toolName": "bash",
+                        "content": [{"type": "text", "text": "3 passed"}],
+                        "isError": False,
+                    },
+                ),
+                _pi_message(
+                    "a2020304", "t1020305", {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}
+                ),
+            ]
+        ),
+    )
+    turns = tr.parse_transcript(p)
+
+    assert [t.role for t in turns] == ["user", "assistant", "assistant"]
+    assert turns[0].text == "why is the lock racy?"
+    assert turns[0].uuid == "u0a1b2c3"  # 8-char entry id, matches markdown anchors
+    assert "internal reasoning" not in turns[1].text  # thinking blocks are skipped
+    assert turns[1].text == "Let me check the tests."
+    tool = turns[1].tools[0]
+    assert tool.name == "bash"
+    assert tool.command == "uv run python -m pytest tests/test_store.py -q"
+    assert tool.output == "3 passed"  # back-filled from the separate toolResult entry
+    assert turns[2].text == "Done."
+    assert turns[2].tools == []
+
+
+@pytest.mark.parametrize("field", ["arguments", "input", "parameters"])
+def test_openclaw_and_pi_tool_argument_spellings(tmp_path: Path, field: str) -> None:
+    """One reader: Pi's ``arguments`` and OpenClaw's ``input``/``parameters``
+    all render to the same command, so neither field variant regresses."""
+    p = _write(
+        tmp_path / f"{field}.jsonl",
+        [
+            {"type": "message", "id": "u1", "message": {"role": "user", "content": "check"}},
+            {
+                "type": "message",
+                "id": "a1",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "toolCall", "id": "c1", "name": "bash", field: {"command": "ls -la"}}],
+                },
+            },
+        ],
+    )
+    assert tr.parse_transcript(p)[1].tools[0].command == "ls -la"
+
+
+def test_openclaw_inline_tool_result_still_pairs(tmp_path: Path) -> None:
+    p = _write(
+        tmp_path / "o.jsonl",
+        [
+            {"type": "message", "id": "u1", "message": {"role": "user", "content": "lint"}},
+            {
+                "type": "message",
+                "id": "a1",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "toolCall", "name": "bash", "input": {"command": "ruff check ."}},
+                        {"type": "toolResult", "text": "clean"},
+                    ],
+                },
+            },
+        ],
+    )
+    tool = tr.parse_transcript(p)[1].tools[0]
+    assert (tool.command, tool.output) == ("ruff check .", "clean")
+
+
+def test_pi_skips_bookkeeping_entries(tmp_path: Path) -> None:
+    p = _write(
+        tmp_path / "pi.jsonl",
+        _pi_session(
+            [
+                _pi_message("u1", None, {"role": "user", "content": "start"}),
+                {"type": "model_change", "id": "m1", "parentId": "u1", "provider": "anthropic", "modelId": "x"},
+                {"type": "thinking_level_change", "id": "m2", "parentId": "m1", "thinkingLevel": "high"},
+                {"type": "custom", "id": "m3", "parentId": "m2", "customType": "note", "data": {}},
+                {
+                    "type": "custom_message",
+                    "id": "m4",
+                    "parentId": "m3",
+                    "customType": "ctx",
+                    "content": "injected",
+                    "display": False,
+                },
+                {
+                    "type": "compaction",
+                    "id": "m5",
+                    "parentId": "m4",
+                    "summary": "earlier turns summarized",
+                    "firstKeptEntryId": "u1",
+                    "tokensBefore": 1000,
+                },
+                _pi_message("a1", "m5", {"role": "assistant", "content": [{"type": "text", "text": "answer"}]}),
+                {"type": "label", "id": "m6", "parentId": "a1", "targetId": "a1", "label": "checkpoint"},
+            ]
+        ),
+    )
+    turns = tr.parse_transcript(p)
+
+    assert [t.role for t in turns] == ["user", "assistant"]
+    assert turns[1].text == "answer"
+
+
+def test_pi_keeps_history_in_file_order_after_rewind(tmp_path: Path) -> None:
+    """Rewound branches stay readable: an anchor written before the rewind can
+    still resolve to its own turn instead of the live branch's lookalike."""
+    p = _write(
+        tmp_path / "pi.jsonl",
+        _pi_session(
+            [
+                _pi_message("u1aaaaaa", None, {"role": "user", "content": "first question"}),
+                _pi_message(
+                    "a1aaaaaa", "u1aaaaaa", {"role": "assistant", "content": [{"type": "text", "text": "first answer"}]}
+                ),
+                _pi_message("u2aaaaaa", "a1aaaaaa", {"role": "user", "content": "abandoned question"}),
+                _pi_message(
+                    "a2aaaaaa",
+                    "u2aaaaaa",
+                    {"role": "assistant", "content": [{"type": "text", "text": "abandoned answer"}]},
+                ),
+                _pi_message("u3aaaaaa", "a1aaaaaa", {"role": "user", "content": "second question"}),
+                _pi_message(
+                    "a3aaaaaa",
+                    "u3aaaaaa",
+                    {"role": "assistant", "content": [{"type": "text", "text": "second answer"}]},
+                ),
+            ]
+        ),
+    )
+    turns = tr.parse_transcript(p)
+
+    assert [t.text for t in turns if t.role == "user"] == [
+        "first question",
+        "abandoned question",
+        "second question",
+    ]
+    historical = tr.select_turns(turns, "a2aaaaaa", context=0)
+    assert [t.text for t in historical] == ["abandoned answer"]
+
+
+def test_pi_turn_selection_matches_short_id_prefix(tmp_path: Path) -> None:
+    p = _write(
+        tmp_path / "pi.jsonl",
+        _pi_session(
+            [
+                _pi_message(
+                    "11112222-3333-4444-5555-666677778888", None, {"role": "user", "content": "target question"}
+                ),
+                _pi_message(
+                    "99998888",
+                    "11112222-3333-4444-5555-666677778888",
+                    {"role": "assistant", "content": [{"type": "text", "text": "target answer"}]},
+                ),
+            ]
+        ),
+    )
+    turns = tr.parse_transcript(p)
+    selected = tr.select_turns(turns, "11112222", context=0)
+
+    assert selected
+    assert "target question" in tr.format_turns(selected)

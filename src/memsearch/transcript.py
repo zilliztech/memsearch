@@ -11,7 +11,8 @@ on-demand, and the background distillation tool calls it too — so the
 format-specific parsing lives in one place instead of being re-derived by each
 agent from raw JSONL.
 
-Auto-detected formats: Claude Code, Codex rollout, OpenClaw, WorkBuddy, and Antigravity JSONL.
+Auto-detected formats: Claude Code, Codex rollout, OpenClaw (also the shape of
+Pi ``pi-coding-agent`` logs), WorkBuddy, and Antigravity JSONL.
 Unknown formats raise :class:`UnknownTranscriptFormat` so the caller can fall
 back to reading the file directly.
 """
@@ -204,26 +205,58 @@ def _parse_codex(entries: list[dict[str, Any]]) -> list[Turn]:
 
 
 def _parse_openclaw(entries: list[dict[str, Any]]) -> list[Turn]:
+    """Parse OpenClaw session logs, whose shape Pi (``pi-coding-agent``) shares.
+
+    Both agents write ``{"type": "message", "id": …, "message": {"role": …}}``
+    entries and put assistant content in blocks. They differ only in how a tool
+    call carries its arguments and where the output lands:
+
+    * OpenClaw keeps the arguments in ``input`` (or ``parameters``) and puts an
+      inline ``toolResult`` block right after the call.
+    * Pi keeps them in ``arguments`` and delivers the output in a separate
+      ``role: "toolResult"`` message keyed by ``toolCallId``.
+
+    A Pi file starts with a ``type: "session"`` header, but OpenClaw logs can
+    carry the same header, so the header is not used to tell them apart — the
+    reader accepts both variants. Entry ids are kept verbatim, since they are
+    what a markdown anchor stores as ``turn:<id>``.
+    """
     turns: list[Turn] = []
+    pending: dict[str, ToolCall] = {}
     for obj in entries:
         if obj.get("type") != "message":
             continue
         msg = obj.get("message", {})
+        if not isinstance(msg, dict):
+            continue
         role = msg.get("role", "")
+        content = msg.get("content", "")
+        if role == "toolResult":
+            call_id = msg.get("toolCallId")
+            tool = pending.pop(call_id, None) if isinstance(call_id, str) else None
+            if tool is not None:
+                tool.output = _clip(_as_text(content))
+            continue
         if role not in ("user", "assistant"):
             continue
-        content = msg.get("content", "")
+        if role == "user":
+            # A Pi turn cannot carry over a pending call past the next user
+            # message; dropping it keeps the map bounded on abandoned calls.
+            pending.clear()
         turn = Turn(role=role, uuid=obj.get("id", ""), text=_as_text(content).strip())
         if isinstance(content, list):
             for b in content:
                 if not isinstance(b, dict):
                     continue
-                if b.get("type") == "toolCall":
+                btype = b.get("type")
+                if btype == "toolCall":
                     name = b.get("name", b.get("toolName", "tool"))
-                    turn.tools.append(
-                        ToolCall(name=name, command=_render_tool_input(b.get("input", b.get("parameters", {}))))
-                    )
-                elif b.get("type") == "toolResult" and turn.tools:
+                    args = b.get("arguments", b.get("input", b.get("parameters", {})))
+                    tool = ToolCall(name=name, command=_render_tool_input(args))
+                    turn.tools.append(tool)
+                    if isinstance(b.get("id"), str):
+                        pending[b["id"]] = tool
+                elif btype == "toolResult" and turn.tools:
                     res = b.get("text", b.get("content", ""))
                     turn.tools[-1].output = _clip(_as_text(res) if not isinstance(res, str) else res)
         if turn.text or turn.tools:

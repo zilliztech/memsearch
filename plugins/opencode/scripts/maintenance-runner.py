@@ -12,6 +12,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -26,6 +27,7 @@ DEFAULT_NATIVE_MODELS = {
     "openclaw": "",
     "dsh": "",  # dsh-headless uses the user's agent-default-model from settings.yaml
     "antigravity": "gemini-4-hydrogen-low",
+    "pi": "",  # Pi maintenance reuses the user's configured/host default model
 }
 DSH_MAINTENANCE_TIMEOUT_SECONDS = 600
 _CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -107,6 +109,20 @@ def _describe_arg(arg: str, limit: int = 120) -> str:
     return f"<arg:{len(arg)} chars>"
 
 
+def split_command_line(command_line: str) -> list[str]:
+    """Split a host-owned command line (``MEMSEARCH_PI_BIN``/``DSH_CLI``).
+
+    These may name a launcher plus its script (``node /path/to/bin.js``) so the
+    caller can bypass a version-manager shim. Windows keeps backslashes.
+    """
+    lexer = shlex.shlex(command_line, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if os.name == "nt":
+        lexer.escape = ""  # Preserve Windows paths, including UNC paths.
+    return list(lexer)
+
+
 _CLAUDE_SAFE_MODE_ARGS: list[str] | None = None
 
 
@@ -152,10 +168,10 @@ def extract_task_json_output(output: str) -> str:
 def _reexec(argv: list[str], env: dict[str, str]) -> None:
     """Windows exec launches a child; wait and propagate its actual exit status."""
     if os.name == "nt":
-        # Suppress console allocation and keep output connected to the host.
+        # Suppress console allocation and keep the standard handles connected to the host.
         # GUI hosts may provide no usable stdout/stderr handles.
         streams = {}
-        for name, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
+        for name, stream in (("stdin", sys.stdin), ("stdout", sys.stdout), ("stderr", sys.stderr)):
             try:
                 stream.fileno()
             except (AttributeError, OSError, ValueError):
@@ -167,11 +183,19 @@ def _reexec(argv: list[str], env: dict[str, str]) -> None:
                 env=env,
                 check=False,
                 creationflags=_CREATE_NO_WINDOW,
-                stdin=subprocess.DEVNULL,
                 **streams,
             ).returncode
         )
     os.execvpe(argv[0], argv, env)
+
+
+class MemSearchPythonError(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(
+            "MemSearch is unavailable in the helper's Python environment. "
+            "Set MEMSEARCH_PYTHON to the Python executable in the environment containing MemSearch, "
+            "or install uv to enable the automatic fallback."
+        )
 
 
 def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
@@ -203,25 +227,42 @@ def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
         pass
 
     if os.environ.get("MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP") == "1":
-        return
+        raise MemSearchPythonError
+
+    env = {**os.environ, "MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP": "1"}
+    override = os.environ.get("MEMSEARCH_PYTHON", "").strip()
+    if override:
+        try:
+            # Match the existing DSH setting: executable path, command line or JSON argv.
+            command = (
+                json.loads(override)
+                if override.startswith("[")
+                else ([override] if Path(override).is_file() else split_command_line(override))
+            )
+            if not isinstance(command, list) or not command or not all(isinstance(arg, str) and arg for arg in command):
+                raise ValueError("Invalid Python command")
+            _reexec([*command, str(entrypoint), *sys.argv[1:]], env)
+        except (OSError, ValueError):
+            raise MemSearchPythonError from None
 
     memsearch_bin = shutil.which("memsearch")
     if memsearch_bin:
-        with contextlib.suppress(OSError, UnicodeDecodeError):
-            first_line = Path(memsearch_bin).read_text(encoding="utf-8", errors="ignore").splitlines()[0]
+        with contextlib.suppress(OSError, UnicodeDecodeError, ValueError):
+            with Path(memsearch_bin).open(encoding="utf-8", errors="ignore") as launcher:
+                first_line = launcher.readline()
             if first_line.startswith("#!"):
-                python_bin = first_line[2:].strip().split()[0]
-                if python_bin:
-                    _reexec(
-                        [python_bin, str(entrypoint), *sys.argv[1:]],
-                        {**os.environ, "MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP": "1"},
-                    )
+                words = split_command_line(first_line[2:].strip())
+                if words and Path(words[0]).name == "env":
+                    words = words[1:]
+                    if words[:1] == ["-S"]:
+                        words = words[1:]
+                if words and re.fullmatch(r"(?:python|pypy)(?:\d+(?:\.\d+)*)?(?:\.exe)?", Path(words[0]).name):
+                    _reexec([*words, str(entrypoint), *sys.argv[1:]], env)
 
     uv = shutil.which("uv")
     if not uv:
-        return
+        raise MemSearchPythonError
 
-    env = {**os.environ, "MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP": "1"}
     _reexec(
         [
             uv,
@@ -335,12 +376,7 @@ def run_native_provider(ctx, prompt: str) -> str:
         # is instructed to output only a JSON object, which we then extract.
         # DSH_CLI may be a full command line (e.g. `node /path/to/bin.js`).
         cli = os.environ.get("DSH_CLI", "dsh").strip()
-        lexer = shlex.shlex(cli, posix=True)
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        if os.name == "nt":
-            lexer.escape = ""  # Preserve Windows paths, including UNC paths.
-        command = list(lexer)
+        command = split_command_line(cli)
         if not command:
             raise ValueError("DSH_CLI must name an executable")
         cmd = [*command, "--profile", "headless"]
@@ -349,6 +385,29 @@ def run_native_provider(ctx, prompt: str) -> str:
         env["MEMSEARCH_DSH_SUMMARIZE"] = "1"  # keep the plugin inert inside the sub-agent
         env["MEMSEARCH_DISABLE"] = "1"
         out = run_command(cmd, env=env, cwd=ctx.project_dir, timeout=DSH_MAINTENANCE_TIMEOUT_SECONDS, input_text=prompt)
+        return extract_task_json_output(out)
+
+    if ctx.platform == "pi":
+        # One-shot Pi agent. The extension passes the absolute invocation it
+        # resolved (process.execPath + argv[1]) via MEMSEARCH_PI_BIN so a
+        # version-manager shim on PATH cannot refuse to run; bare `pi` is the
+        # fallback. -p/--no-session keeps the run out of `pi -r`, --no-tools
+        # --no-skills --no-context-files keeps the task runner isolated, and
+        # extensions stay enabled so custom/virtual providers still resolve.
+        cli = os.environ.get("MEMSEARCH_PI_BIN", "").strip() or "pi"
+        cmd = split_command_line(cli)
+        if not cmd:
+            raise ValueError("MEMSEARCH_PI_BIN must name an executable")
+        cmd += ["-p", "--no-session", "--no-tools", "--no-skills", "--no-context-files"]
+        if model:
+            cmd += ["--model", model]
+        cmd += [
+            "--system-prompt",
+            "You are a maintenance task runner. Output only the requested JSON object.",
+            prompt,
+        ]
+        env["MEMSEARCH_DISABLE"] = "1"
+        out = run_command(cmd, env=env, cwd=ctx.project_dir, timeout=120)
         return extract_task_json_output(out)
 
     raise RuntimeError(f"Unsupported native maintenance platform {ctx.platform!r}")
@@ -394,7 +453,9 @@ def run_maintenance(platform, project_dir, memsearch_dir, cfg, *, native_runner=
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run plugin-local MemSearch maintenance tasks.")
     parser.add_argument(
-        "--platform", required=True, choices=["claude-code", "codex", "opencode", "openclaw", "dsh", "antigravity"]
+        "--platform",
+        required=True,
+        choices=["claude-code", "codex", "opencode", "openclaw", "dsh", "antigravity", "pi"],
     )
     parser.add_argument("--project-dir", default=None)
     parser.add_argument("--memsearch-dir", default=None)

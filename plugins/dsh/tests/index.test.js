@@ -994,6 +994,34 @@ test('writeCapture + captureExists: writes shared format and dedups', () => {
   }
 })
 
+for (const [zone, instant, day, time] of [
+  ['Asia/Shanghai', '2026-03-10T23:30:00Z', '2026-03-11', '07:30'],
+  ['America/Los_Angeles', '2026-01-01T00:30:00Z', '2025-12-31', '16:30'],
+  ['America/Los_Angeles', '2026-07-01T02:30:00Z', '2026-06-30', '19:30'],
+  ['Pacific/Kiritimati', '2026-02-28T11:30:00Z', '2026-03-01', '01:30'],
+  ['UTC', '2026-03-10T23:30:00Z', '2026-03-10', '23:30'],
+]) {
+  test(`writeCapture: uses local date in ${zone} at ${instant}`, (t) => {
+    const prevTz = process.env.TZ
+    const dir = fs.mkdtempSync(`${os.tmpdir()}/memsearch-localdate-`)
+    process.env.TZ = zone
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse(instant) })
+    try {
+      writeCapture(`${dir}/memory`, '- a note', 'session-tz', 1, '/path/db.jsonl')
+      assert.deepEqual(fs.readdirSync(`${dir}/memory`), [`${day}.md`])
+      const content = fs.readFileSync(`${dir}/memory/${day}.md`, 'utf-8')
+      assert.ok(content.startsWith(`# ${day}\n\n## Session ${time}\n`), 'heading matches local date and time')
+      assert.ok(content.includes(`### ${time}\n<!-- session:session-tz turn:1 db:/path/db.jsonl -->\n- a note`))
+      assert.equal(captureExists(`${dir}/memory`, 'session-tz', 1), true)
+    } finally {
+      t.mock.timers.reset()
+      if (prevTz === undefined) delete process.env.TZ
+      else process.env.TZ = prevTz
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
+
 test('memsearchDirFor: MEMSEARCH_DIR env wins (global scope)', () => {
   const prev = process.env.MEMSEARCH_DIR
   try {

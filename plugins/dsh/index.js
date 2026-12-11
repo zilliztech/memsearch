@@ -315,7 +315,9 @@ function hasMemoryFiles(memoryDir) {
 
 /** Local YYYY-MM-DD date string. */
 function todayStr() {
-  return new Date().toISOString().slice(0, 10)
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
 /** Local HH:MM time string. */

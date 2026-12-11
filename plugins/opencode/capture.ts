@@ -9,6 +9,12 @@ import { scopeArgs, type Scope } from "./scope.ts";
 export interface Batch { initialize: boolean; maintenance: boolean }
 export type BatchRunner = (batch: Batch, signal: AbortSignal) => Promise<void>;
 
+class PythonEnvironmentError extends Error {
+  constructor() {
+    super("[memsearch] MemSearch is unavailable in the helper's Python environment. Set MEMSEARCH_PYTHON to the Python executable in the environment containing MemSearch, or install uv to enable the automatic fallback.");
+  }
+}
+
 /** Serialize local triggers; the helper's file lock also serializes host instances. */
 export class CaptureCoordinator {
   private active?: Promise<void>;
@@ -62,8 +68,9 @@ export class CaptureCoordinator {
           this.initialized = true;
           if (initialize && capture && !this.closed) this.requested = true;
           this.error = "";
-        } catch {
-          this.error = "[memsearch] Capture/index recovery is pending. Existing memories remain available; check the V2 database, scope and CLI configuration.";
+        } catch (error) {
+          this.error = error instanceof PythonEnvironmentError ? error.message
+            : "[memsearch] Capture/index recovery is pending. Existing memories remain available; check the V2 database, scope and CLI configuration.";
           this.requested = false;
         }
         if (this.closed) break;
@@ -143,9 +150,10 @@ export function helperRunner(ctx: Plugin.Context, pluginDir: string, scope: Scop
       "--collection", collection, "--command", JSON.stringify(command),
       ...(embeddingArgs(scope.root).length ? ["--default-onnx"] : []),
       ...(batch.initialize ? ["--initialize"] : []), ...(batch.maintenance ? ["--maintenance"] : []),
-    ], { cwd: scope.root, stdio: ["pipe", "pipe", "pipe"], env: { ...pythonEnv(), MEMSEARCH_NO_WATCH: "1", MEMSEARCH_DIR: join(scope.root, ".memsearch") } });
+    ], { cwd: scope.root, stdio: ["pipe", "pipe", "pipe"], env: { ...pythonEnv(), MEMSEARCH_NO_WATCH: "1", MEMSEARCH_DIR: join(scope.root, ".memsearch") }, windowsHide: true });
     let stopped = false;
     let done = false;
+    let pythonUnavailable = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
       stopped = true;
@@ -163,6 +171,7 @@ export function helperRunner(ctx: Plugin.Context, pluginDir: string, scope: Scop
       try {
         const request = JSON.parse(line);
         if (request.type === "done") done = true;
+        if (request.type === "error" && request.code === "python_unavailable") pythonUnavailable = true;
         if (request.type !== "generate" || stopped) return;
         let response;
         try { response = { text: await nativeText(ctx, request, signal, request.task === "summarize" ? 30_000 : 120_000) }; }
@@ -177,7 +186,8 @@ export function helperRunner(ctx: Plugin.Context, pluginDir: string, scope: Scop
       if (error) reject(error); else resolve();
     };
     child.on("error", () => finish(new Error("Capture helper could not start")));
-    child.on("close", code => finish(code === 0 && done && !signal.aborted ? undefined : new Error("Capture remains pending")));
+    child.on("close", code => finish(code === 0 && done && !signal.aborted ? undefined
+      : pythonUnavailable ? new PythonEnvironmentError() : new Error("Capture remains pending")));
     if (signal.aborted) stop();
   });
 }
