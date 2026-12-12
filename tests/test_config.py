@@ -8,6 +8,7 @@ import pytest
 import tomli_w
 
 from memsearch.config import (
+    ConfigParseError,
     EmbeddingConfig,
     MemSearchConfig,
     PluginPlatformConfig,
@@ -846,3 +847,23 @@ def test_unknown_plugin_key_warns_instead_of_disappearing(tmp_path: Path, monkey
     assert "plugins.pi.capture.recover_turn" in messages
     assert cfg.plugins.pi.memory_dir == ".memsearch/memory"
     assert cfg.plugins.pi.capture.recover_turns == 3
+
+
+def test_set_invalid_chunk_size_leaves_config_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", path)
+    set_config_value("chunking.max_chunk_size", "1")
+    with pytest.raises(ValueError, match="max_chunk_size"):
+        set_config_value("chunking.max_chunk_size", "0")
+    assert load_config_file(path)["chunking"]["max_chunk_size"] == 1
+
+
+@pytest.mark.parametrize("size", [0, -1, False, 1.5])
+def test_resolve_invalid_project_chunk_size(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size):
+    path = tmp_path / ".memsearch.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", tmp_path / "global.toml")
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", path)
+    save_config({"chunking": {"max_chunk_size": size}}, path)
+    with pytest.raises(ConfigParseError, match=r"chunking\.max_chunk_size"):
+        resolve_config()
+    assert resolve_config({"chunking": {"max_chunk_size": 1}}).chunking.max_chunk_size == 1

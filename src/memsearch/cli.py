@@ -1177,7 +1177,7 @@ def config_init(project: bool) -> None:
         result["chunking"]["max_chunk_size"] = click.prompt(
             "  Max chunk size (chars)",
             default=current.chunking.max_chunk_size,
-            type=int,
+            type=click.IntRange(min=1),
         )
         result["chunking"]["overlap_lines"] = click.prompt(
             "  Overlap lines",
@@ -1253,7 +1253,7 @@ def config_init(project: bool) -> None:
     result["chunking"]["max_chunk_size"] = click.prompt(
         "  Max chunk size (chars)",
         default=current.chunking.max_chunk_size,
-        type=int,
+        type=click.IntRange(min=1),
     )
     result["chunking"]["overlap_lines"] = click.prompt(
         "  Overlap lines",
