@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from pathspec import GitIgnoreSpec
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -79,7 +82,11 @@ def _maybe_add(
     if real in seen:
         return
     seen.add(real)
-    stat = fp.stat()
+    try:
+        stat = fp.stat()
+    except FileNotFoundError:
+        logger.warning("Skipping %s: file or symlink target does not exist", fp)
+        return
     results.append(ScannedFile(path=fp, mtime=stat.st_mtime, size=stat.st_size))
 
 
