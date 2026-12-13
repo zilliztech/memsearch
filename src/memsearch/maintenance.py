@@ -10,12 +10,15 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
 from typing import Any
+
+from filelock import FileLock
 
 from ._maintenance_lock import file_lock as _file_lock
 from .compact import DEFAULT_OPENAI_MODEL, openai_chat_kwargs, summarize_text
@@ -78,7 +81,6 @@ def run_due_tasks(
     mem_root.mkdir(parents=True, exist_ok=True)
 
     state_path = mem_root / ".maintenance-state.json"
-    state = _load_state(state_path)
 
     results: list[MaintenanceResult] = []
     for task_name in TASKS:
@@ -91,18 +93,18 @@ def run_due_tasks(
         output_file = _resolve_task_path(task_cfg.output_file, project_root, mem_root)
         output_file.parent.mkdir(parents=True, exist_ok=True)
 
-        digest = _input_digest(input_dir)
-        state_key = f"{platform}.{task_name}"
-        task_state = state.get(state_key, {})
-        due, reason = _is_due(task_cfg, task_state, digest, force)
-        if not due:
-            results.append(MaintenanceResult(task=task_name, action="skip", reason=reason, skipped=True))
-            continue
-
         lock_path = mem_root / f".maintenance-{platform}-{task_name}.lock"
         with _file_lock(lock_path) as locked:
             if not locked:
                 results.append(MaintenanceResult(task=task_name, action="locked", skipped=True))
+                continue
+
+            digest = _input_digest(input_dir)
+            state_key = f"{platform}.{task_name}"
+            task_state = _load_state(state_path).get(state_key, {})
+            due, reason = _is_due(task_cfg, task_state, digest, force)
+            if not due:
+                results.append(MaintenanceResult(task=task_name, action="skip", reason=reason, skipped=True))
                 continue
 
             ctx = TaskContext(
@@ -130,14 +132,14 @@ def run_due_tasks(
                 else:
                     action = "none"
 
-                state[state_key] = {
+                entry = {
                     "last_checked_at": now,
                     "last_success_at": now,
                     "last_input_digest": digest,
                     "last_action": action,
                     "output_file": str(output_file),
                 }
-                _save_state(state_path, state)
+                _save_task_state(state_path, state_key, entry)
                 results.append(
                     MaintenanceResult(
                         task=task_name,
@@ -148,7 +150,6 @@ def run_due_tasks(
                 )
             except Exception as exc:
                 _record_failure_state(
-                    state,
                     state_path,
                     state_key,
                     input_digest=digest,
@@ -754,8 +755,19 @@ def _load_state(path: Path) -> dict[str, Any]:
     return {}
 
 
-def _save_state(path: Path, state: dict[str, Any]) -> None:
-    path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+def _save_task_state(path: Path, key: str, entry: dict[str, Any], *, merge: bool = False) -> None:
+    # Different tasks hold different execution locks but share one state file.
+    # Serialize only the read-modify-write, never the LLM calls.
+    with FileLock(f"{path}.lock", timeout=10):
+        state = _load_state(path)
+        if merge and isinstance(state.get(key), dict):
+            entry = {**state[key], **entry}
+        state[key] = entry
+        # Readers must see a complete snapshot even if the writer is interrupted.
+        with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+            tmp = Path(staging) / path.name
+            tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            tmp.replace(path)
 
 
 def _format_error(error: BaseException, limit: int = 2000) -> str:
@@ -766,7 +778,6 @@ def _format_error(error: BaseException, limit: int = 2000) -> str:
 
 
 def _record_failure_state(
-    state: dict[str, Any],
     state_path: Path,
     state_key: str,
     *,
@@ -775,9 +786,9 @@ def _record_failure_state(
     error: BaseException,
 ) -> None:
     now = _now()
-    previous = state.get(state_key, {})
-    entry = dict(previous) if isinstance(previous, dict) else {}
-    entry.update(
+    _save_task_state(
+        state_path,
+        state_key,
         {
             "last_checked_at": now,
             "last_failed_at": now,
@@ -785,10 +796,9 @@ def _record_failure_state(
             "last_action": "error",
             "last_error": _format_error(error),
             "output_file": str(output_file),
-        }
+        },
+        merge=True,
     )
-    state[state_key] = entry
-    _save_state(state_path, state)
 
 
 def _now() -> str:
