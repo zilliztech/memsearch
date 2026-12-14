@@ -240,12 +240,14 @@ def _split_large_section(
 
 # Sentence-ending punctuation for splitting long text without line breaks.
 # CJK punctuation (fullwidth stop/exclaim/question/semicolon + ellipsis)
-# always acts as a boundary. ASCII punctuation (.!?;) only counts when
+# and the Arabic-script question mark, semicolon and full stop (U+061F,
+# U+061B, U+06D4) and the Devanagari danda (U+0964, U+0965) always act as
+# a boundary, since they are never part of a token. ASCII punctuation (.!?;) only counts when
 # followed by whitespace, end-of-string, or a CJK character -- so
 # `user@example.com`, `path/to/file.py`, `http://foo.bar`, and `v1.2.3`
 # are not split mid-token.
 _SENTENCE_END_RE = re.compile(
-    r"(?:……|…|[。\uFF01\uFF1F\uFF1B]\s*|[.!?;](?=\s|$|[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])\s*)"
+    r"(?:……|…|[。\uFF01\uFF1F\uFF1B\u061F\u061B\u06D4\u0964\u0965]\s*|[.!?;](?=\s|$|[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF])\s*)"
 )
 
 
