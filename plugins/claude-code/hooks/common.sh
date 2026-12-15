@@ -26,18 +26,73 @@ for p in "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/bin" "/usr/local/bin"; do
   [[ -d "$p" ]] && [[ ":$PATH:" != *":$p:"* ]] && export PATH="$p:$PATH"
 done
 
+source "$(dirname "${BASH_SOURCE[0]}")/python.sh"
+
+# --- JSON helpers (jq preferred, Python fallback) ---
+
+# _json_val <json_string> <dotted_key> [default]
+# Extract a value from JSON. Key supports dotted notation (e.g. "info.version").
+# Returns the default (or empty string) if the key is missing or extraction fails.
+_json_val() {
+  local json="$1" key="$2" default="${3:-}"
+  local result=""
+
+  if command -v jq &>/dev/null; then
+    # Build jq filter from dotted key: "info.version" → ".info.version"
+    result=$(printf '%s' "$json" | jq -r ".${key} // empty" 2>/dev/null) || true
+  else
+    result=$(printf '%s' "$json" | run_python -c "
+import json, sys
+try:
+    obj = json.load(sys.stdin)
+    val = obj
+    for k in sys.argv[1].split('.'):
+        val = val[k]
+    if val is None:
+        print('')
+    elif isinstance(val, bool):
+        print(str(val).lower())
+    else:
+        print(val)
+except Exception:
+    print('')
+" "$key" 2>/dev/null) || true
+  fi
+
+  if [ -z "$result" ]; then
+    printf '%s' "$default"
+  else
+    printf '%s' "$result"
+  fi
+  return 0
+}
+
 # Memory directory and memsearch state directory are project-scoped. A valid
 # host-provided project directory must win over the hook process cwd, which may
 # belong to an unrelated repository. Resolve a subdirectory to its own git root.
-if [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -d "$CLAUDE_PROJECT_DIR" ]; then
+PLUGIN_PLATFORM=claude-code
+if [ "${1:-}" = "workbuddy" ]; then
+  PLUGIN_PLATFORM=workbuddy
+  _PROJECT_DIR=$(_json_val "$INPUT" cwd "")
+  if [ ! -d "$_PROJECT_DIR" ]; then
+    _PROJECT_DIR="${CODEBUDDY_PROJECT_DIR:-}"
+  fi
+  if [ ! -d "$_PROJECT_DIR" ]; then
+    printf '%s\n' '[memsearch] WorkBuddy did not provide a workspace directory; skipping this hook.' >&2
+    echo '{}'
+    exit 0
+  fi
+elif [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -d "$CLAUDE_PROJECT_DIR" ]; then
   _PROJECT_DIR="$CLAUDE_PROJECT_DIR"
 else
   _PROJECT_DIR="$(pwd)"
 fi
-case "$_PROJECT_DIR" in
-  /*) ;;
-  *) _PROJECT_DIR="$(pwd)/$_PROJECT_DIR" ;;
-esac
+# Git Bash accepts both drive-path spellings from Windows hosts.
+if [[ ( $OSTYPE == msys* || $OSTYPE == cygwin* ) && "$_PROJECT_DIR" == [A-Za-z]:[/\\]* ]]; then
+  _PROJECT_DIR="${_PROJECT_DIR//\\//}"
+elif [[ "$_PROJECT_DIR" != /* ]]; then
+  _PROJECT_DIR="$(pwd)/$_PROJECT_DIR"
+fi
 _GIT_ROOT="$(git -C "$_PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "")"
 if [ -n "$_GIT_ROOT" ]; then
   _PROJECT_DIR="$_GIT_ROOT"
@@ -113,47 +168,6 @@ else
   COLLECTION_NAME=$("$(dirname "${BASH_SOURCE[0]}")/../scripts/derive-collection.sh" "$_PROJECT_DIR" 2>/dev/null || true)
 fi
 
-source "$(dirname "${BASH_SOURCE[0]}")/python.sh"
-
-# --- JSON helpers (jq preferred, Python fallback) ---
-
-# _json_val <json_string> <dotted_key> [default]
-# Extract a value from JSON. Key supports dotted notation (e.g. "info.version").
-# Returns the default (or empty string) if the key is missing or extraction fails.
-_json_val() {
-  local json="$1" key="$2" default="${3:-}"
-  local result=""
-
-  if command -v jq &>/dev/null; then
-    # Build jq filter from dotted key: "info.version" → ".info.version"
-    result=$(printf '%s' "$json" | jq -r ".${key} // empty" 2>/dev/null) || true
-  else
-    result=$(printf '%s' "$json" | run_python -c "
-import json, sys
-try:
-    obj = json.load(sys.stdin)
-    val = obj
-    for k in sys.argv[1].split('.'):
-        val = val[k]
-    if val is None:
-        print('')
-    elif isinstance(val, bool):
-        print(str(val).lower())
-    else:
-        print(val)
-except Exception:
-    print('')
-" "$key" 2>/dev/null) || true
-  fi
-
-  if [ -z "$result" ]; then
-    printf '%s' "$default"
-  else
-    printf '%s' "$result"
-  fi
-  return 0
-}
-
 # _json_encode_str <string>
 # Encode a string as a JSON string (with surrounding quotes).
 _json_encode_str() {
@@ -192,11 +206,20 @@ _resolve_symlinks() {
 # `--version` spawns a second Python interpreter (~0.3s warm, several seconds
 # cold) purely to render a status string. Prints nothing when no dist-info is
 # discoverable (uvx, editable installs) so callers can fall back to the CLI.
+# A mise shim resolves to the `mise` binary, whose directory holds no dist-info,
+# so `mise which memsearch` supplies the real install path instead. mise picks
+# the version per directory, so ask it from the project dir, like every other
+# CLI call in the hooks.
 _installed_version_from_dist_info() {
   local bin real candidate
   bin=$(command -v memsearch 2>/dev/null) || return 0
   [ -n "$bin" ] || return 0
   real=$(_resolve_symlinks "$bin")
+  if [ "${real##*/}" = "mise" ]; then
+    bin=$(_run_in_project "$real" which memsearch 2>/dev/null) || return 0
+    [ -n "$bin" ] || return 0
+    real=$(_resolve_symlinks "$bin")
+  fi
   for candidate in "${real%/bin/memsearch}"/lib/python*/site-packages/memsearch-*.dist-info; do
     [ -d "$candidate" ] || continue
     candidate=${candidate##*/memsearch-}
@@ -386,6 +409,21 @@ run_maintenance() {
 # --- Index process cleanup ---
 
 INDEX_PIDFILE="$MEMSEARCH_DIR/.index.pid"
+
+index_worker_running() {
+  local pid
+  [ -f "$INDEX_PIDFILE" ] && read -r pid < "$INDEX_PIDFILE" &&
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null
+}
+
+# WorkBuddy refreshes on session events and leaves persistent workers to their host.
+index_workbuddy_memory() {
+  local args=(index)
+  [ -n "$COLLECTION_NAME" ] && args+=(--default-collection "$COLLECTION_NAME")
+  [ -n "$COLLECTION_DESC" ] && args+=(--description "$COLLECTION_DESC")
+  # The positional separator keeps this job outside older hosts' process sweeps.
+  _memsearch "${args[@]}" -- "$MEMORY_DIR"
+}
 
 # Stop previous background index tasks for this memory directory.
 kill_orphaned_index() {

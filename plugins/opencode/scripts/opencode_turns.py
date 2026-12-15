@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -10,6 +11,8 @@ import subprocess
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class TranscriptError(ValueError):
@@ -77,6 +80,7 @@ def project_root(directory: str) -> str:
             encoding="utf-8",
             timeout=5,
             check=False,
+            creationflags=CREATE_NO_WINDOW,
         )
         if result.returncode == 0:
             return str(Path(result.stdout.strip()).resolve(strict=True))
@@ -130,6 +134,8 @@ class OpenCodeTurn:
     messages: list[dict] = field(default_factory=list)
     outcome: str | None = None
     followed_by_user: bool = False
+    # Used only to recognize unfinished checkpoints from the inline-only reader.
+    legacy_fingerprint: str | None = None
 
     @property
     def status(self) -> str:
@@ -199,7 +205,24 @@ class OpenCodeTurn:
         return rendered
 
 
-def build_turns(conn: sqlite3.Connection, session_id: str, after_seq: int = -1) -> list[OpenCodeTurn]:
+def message_fingerprint(messages: list[dict]) -> str:
+    return hashlib.sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()
+
+
+def read_messages(
+    conn: sqlite3.Connection, session_id: str, after_seq: int
+) -> tuple[list[dict], dict[str, list[dict]]]:
+    """Read both projections in one snapshot, before any potentially slow inference."""
+    conn.execute("SAVEPOINT memsearch_read_messages")
+    try:
+        return _read_messages(conn, session_id, after_seq)
+    finally:
+        conn.execute("RELEASE memsearch_read_messages")
+
+
+def _read_messages(
+    conn: sqlite3.Connection, session_id: str, after_seq: int
+) -> tuple[list[dict], dict[str, list[dict]]]:
     # A moved session's earlier payload belongs to another location. Establish
     # the boundary from metadata before selecting any message content.
     switched = conn.execute(
@@ -211,9 +234,7 @@ def build_turns(conn: sqlite3.Connection, session_id: str, after_seq: int = -1) 
         "SELECT id, type, seq, data FROM session_message WHERE session_id = ? AND seq > ? ORDER BY seq",
         (session_id, after_seq),
     )
-    turns: list[OpenCodeTurn] = []
-    current = None
-    busy: list[OpenCodeTurn] = []
+    messages = []
     for row in rows:
         try:
             data = json.loads(row["data"])
@@ -221,32 +242,73 @@ def build_turns(conn: sqlite3.Connection, session_id: str, after_seq: int = -1) 
                 raise ValueError("not an object")
         except (ValueError, TypeError) as exc:
             raise TranscriptError(f"Invalid V2 message data for {row['id']}; capture remains pending.") from exc
-        message = {**data, "id": row["id"], "type": row["type"]}
-        if row["type"] == "user":
+        messages.append({**data, "id": row["id"], "type": row["type"], "_seq": row["seq"]})
+    parts: dict[str, list[dict]] = {}
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part'").fetchone():
+        # Restrict content reads to this session and its current location/cursor.
+        # The join avoids a parameter per message and includes only assistant parts.
+        for row in conn.execute(
+            """SELECT p.message_id,p.type,p.data FROM session_part p
+            JOIN session_message m ON m.id=p.message_id AND m.session_id=p.session_id
+            WHERE p.session_id=? AND m.seq>? AND m.type='assistant'
+            ORDER BY m.seq,p.ordinal""",
+            (session_id, after_seq),
+        ):
+            try:
+                part = json.loads(row["data"])
+                if not isinstance(part, dict):
+                    raise ValueError("not an object")
+            except (ValueError, TypeError) as exc:
+                raise TranscriptError(
+                    f"Invalid V2 part data for {row['message_id']}; capture remains pending."
+                ) from exc
+            parts.setdefault(row["message_id"], []).append({**part, "type": row["type"]})
+    return messages, parts
+
+
+def build_turns(conn: sqlite3.Connection, session_id: str, after_seq: int = -1) -> list[OpenCodeTurn]:
+    messages, parts = read_messages(conn, session_id, after_seq)
+    turns: list[OpenCodeTurn] = []
+    current = None
+    busy: list[OpenCodeTurn] = []
+    inline = {}
+    for original in messages:
+        seq = original.pop("_seq")
+        message = original
+        inline[message["id"]] = original
+        if message["id"] in parts:
+            # Match OpenCode's withParts(): split parts precede any inline content
+            # retained by an older build after a downgrade and re-upgrade.
+            content = message.get("content")
+            message = {**message, "content": parts[message["id"]] + (content if isinstance(content, list) else [])}
+        if message["type"] == "user":
             if current:
                 current.followed_by_user = True
                 if current.outcome is None and current.status == "complete":
                     # A later V2 run's idle outcome must not overwrite the
                     # terminal state of already-settled imported history.
                     busy.remove(current)
-            current = OpenCodeTurn(session_id, row["id"], row["seq"], row["seq"], [message])
+            current = OpenCodeTurn(session_id, message["id"], seq, seq, [message])
             turns.append(current)
             busy.append(current)
-        elif row["type"] == "assistant" and current:
+        elif message["type"] == "assistant" and current:
             current.messages.append(message)
-            current.end_seq = row["seq"]
-        elif row["type"] == "idle":
+            current.end_seq = seq
+        elif message["type"] == "idle":
             for turn in busy:
-                turn.outcome = data.get("outcome")
+                turn.outcome = message.get("outcome")
             if current:
-                current.end_seq = row["seq"]
+                current.end_seq = seq
             busy = []
             current = None
-        elif row["type"] == "location-switched":
+        elif message["type"] == "location-switched":
             # Do not attribute the previous location's conversation to its new owner.
             turns = []
             busy = []
             current = None
+    for turn in turns:
+        if any(m["id"] in parts for m in turn.messages):
+            turn.legacy_fingerprint = message_fingerprint([inline[m["id"]] for m in turn.messages])
     return turns
 
 

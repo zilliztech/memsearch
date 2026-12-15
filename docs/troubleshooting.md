@@ -136,3 +136,9 @@ If you want to warm the cache ahead of time, run a dummy command once:
 ```bash
 memsearch search "warmup"
 ```
+
+## Pi plugin specifics
+
+Pi has its own failure modes — the extension not loading because `MEMSEARCH_DISABLE` is set, a missing CLI, debounced indexing, and the deterministic summary fallback:
+
+- [Pi plugin troubleshooting](platforms/pi/troubleshooting.md)

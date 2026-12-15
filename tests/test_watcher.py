@@ -1,10 +1,12 @@
 """Tests for the file watcher module."""
 
+import os
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from watchdog.events import FileSystemEvent
+from watchdog.events import DirMovedEvent, FileMovedEvent, FileSystemEvent
 
 from memsearch.watcher import DEFAULT_DEBOUNCE_MS, FileWatcher, _MarkdownHandler
 
@@ -18,6 +20,14 @@ def _make_event(src_path: str, is_directory: bool = False) -> FileSystemEvent:
     ev = FileSystemEvent(src_path)
     ev.is_directory = is_directory
     return ev
+
+
+def _drain(handler: _MarkdownHandler) -> None:
+    """Wait until the handler's currently scheduled debounce timers finish."""
+    with handler._lock:
+        timers = list(handler._timers.values())
+    for timer in timers:
+        timer.join(timeout=2)
 
 
 # ---------------------------------------------------------------------------
@@ -191,6 +201,65 @@ class TestMarkdownHandler:
         handler._lock.release()
 
 
+class TestMovedEvents:
+    """Renames and atomic saves arrive as moved events, not create/modify/delete."""
+
+    def test_atomic_save_rename_over_dispatches_modified_for_target(self):
+        """Delete of the destination plus a temp rename must leave the target indexed."""
+        got: list[tuple[str, Path]] = []
+        handler = _MarkdownHandler(lambda event_type, path: got.append((event_type, path)), debounce_ms=30)
+
+        # Windows atomic saves emit deleted for the overwritten target, then moved.
+        handler.on_deleted(_make_event("/tmp/note.md"))
+        handler.dispatch(FileMovedEvent("/tmp/note.md.tmp.123", "/tmp/note.md"))
+        _drain(handler)
+
+        assert got == [("modified", Path("/tmp/note.md"))]
+
+    def test_plain_rename_deletes_old_path_and_indexes_new_path(self):
+        got: list[tuple[str, Path]] = []
+        handler = _MarkdownHandler(lambda event_type, path: got.append((event_type, path)), debounce_ms=30)
+
+        handler.dispatch(FileMovedEvent("/tmp/note.md", "/tmp/renamed.md"))
+        _drain(handler)
+
+        assert set(got) == {
+            ("deleted", Path("/tmp/note.md")),
+            ("modified", Path("/tmp/renamed.md")),
+        }
+
+    def test_move_to_non_markdown_only_deletes_source(self):
+        got: list[tuple[str, Path]] = []
+        handler = _MarkdownHandler(lambda event_type, path: got.append((event_type, path)), debounce_ms=30)
+
+        handler.dispatch(FileMovedEvent("/tmp/note.md", "/tmp/note.txt"))
+        _drain(handler)
+
+        assert got == [("deleted", Path("/tmp/note.md"))]
+
+    def test_move_outside_path_filter_does_not_index_destination(self):
+        got: list[tuple[str, Path]] = []
+        handler = _MarkdownHandler(
+            lambda event_type, path: got.append((event_type, path)),
+            debounce_ms=30,
+            path_filter=lambda path: path.name != "ignored.md",
+        )
+
+        handler.dispatch(FileMovedEvent("/tmp/note.md", "/tmp/ignored.md"))
+        _drain(handler)
+
+        assert got == [("deleted", Path("/tmp/note.md"))]
+
+    def test_directory_move_is_ignored(self):
+        got: list[tuple[str, Path]] = []
+        handler = _MarkdownHandler(lambda event_type, path: got.append((event_type, path)), debounce_ms=30)
+
+        handler.dispatch(DirMovedEvent("/tmp/notes.md", "/tmp/renamed.md"))
+        _drain(handler)
+
+        assert got == []
+
+
 # ---------------------------------------------------------------------------
 # FileWatcher
 # ---------------------------------------------------------------------------
@@ -311,3 +380,115 @@ class TestFileWatcher:
         callback = MagicMock()
         w = FileWatcher([], callback)
         assert w._handler._debounce_s == DEFAULT_DEBOUNCE_MS / 1000.0
+
+    def test_live_atomic_save_and_rename(self, tmp_path: Path):
+        """Observer-level rename-over, plain rename, and move off markdown."""
+        note = tmp_path / "note.md"
+        note.write_text("v1\n", encoding="utf-8")
+        got: list[tuple[str, str]] = []
+
+        watcher = FileWatcher([tmp_path], lambda event_type, path: got.append((event_type, path.name)), debounce_ms=50)
+        watcher.start()
+        try:
+            time.sleep(0.2)
+            tmp = tmp_path / "note.md.tmp"
+            tmp.write_text("v2\n", encoding="utf-8")
+            os.replace(tmp, note)
+            atomic = _wait_for(
+                got,
+                lambda events: any(event in {"modified", "created"} and name == "note.md" for event, name in events),
+            )
+
+            got.clear()
+            os.replace(note, tmp_path / "renamed.md")
+            renamed = _wait_for(
+                got,
+                lambda events: ("deleted", "note.md") in events and ("modified", "renamed.md") in events,
+            )
+
+            got.clear()
+            os.replace(tmp_path / "renamed.md", tmp_path / "renamed.txt")
+            moved_off = _wait_for(got, lambda events: ("deleted", "renamed.md") in events)
+        finally:
+            watcher.stop()
+
+        target_events = [event for event, name in atomic if name == "note.md"]
+        assert target_events
+        assert target_events[-1] in {"modified", "created"}
+        assert ("deleted", "note.md") in renamed
+        assert ("modified", "renamed.md") in renamed
+        assert ("deleted", "renamed.md") in moved_off
+        assert not any(name == "renamed.txt" for _, name in moved_off)
+
+
+def _wait_for(events: list[tuple[str, str]], predicate, timeout: float = 2.0) -> list[tuple[str, str]]:
+    """Return a snapshot once predicate holds, or the last snapshot at timeout."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        snapshot = list(events)
+        if predicate(snapshot):
+            return snapshot
+        time.sleep(0.05)
+    return list(events)
+
+
+class _RecordingStore:
+    def __init__(self) -> None:
+        self.by_source: dict[str, list[dict]] = {}
+
+    def _ensure_collection_for_write(self) -> None:
+        return None
+
+    def hashes_by_source(self, source: str) -> set[str]:
+        return {row["chunk_hash"] for row in self.by_source.get(source, [])}
+
+    def delete_by_hashes(self, hashes: list[str]) -> None:
+        doomed = set(hashes)
+        for source, rows in self.by_source.items():
+            self.by_source[source] = [row for row in rows if row["chunk_hash"] not in doomed]
+
+    def upsert(self, records: list[dict]) -> int:
+        for row in records:
+            self.by_source.setdefault(row["source"], []).append(row)
+        return len(records)
+
+    def delete_by_source(self, source: str) -> None:
+        self.by_source.pop(source, None)
+
+
+class _FakeEmbedder:
+    model_name = "fake"
+    dimension = 4
+    batch_size = 8
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        return [[0.0] * self.dimension for _ in texts]
+
+
+def test_watch_callback_indexes_target_after_atomic_save(tmp_path: Path):
+    """MemSearch.watch must index the file that an atomic rename-over leaves behind."""
+    from memsearch.core import MemSearch
+
+    note = tmp_path / "note.md"
+    note.write_text("# Note\n\nv2 atomic body\n", encoding="utf-8")
+
+    ms = MemSearch.__new__(MemSearch)
+    ms._paths = [str(tmp_path)]
+    ms._ignore_files = []
+    ms._exclude = []
+    ms._max_chunk_size = 1500
+    ms._overlap_lines = 2
+    ms._embedder = _FakeEmbedder()
+    store = _RecordingStore()
+    ms._store = store
+
+    watcher = ms.watch(debounce_ms=30)
+    try:
+        watcher._handler.on_deleted(_make_event(str(note)))
+        watcher._handler.dispatch(FileMovedEvent(str(tmp_path / "note.md.tmp"), str(note)))
+        _drain(watcher._handler)
+    finally:
+        watcher.stop()
+
+    rows = store.by_source.get(str(note.resolve()), [])
+    assert any("v2 atomic body" in row["content"] for row in rows)

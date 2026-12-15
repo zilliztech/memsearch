@@ -18,21 +18,25 @@ change, route the request using the flows below.
 
 ## Which agent am I running as?
 
-This skill is shared by five agent platforms, but platform-specific details
+This skill is shared across agent platforms, but platform-specific details
 (version-check commands, `plugins.<platform>.*` keys, native model defaults,
 restart guidance) live in per-platform reference files. Read ONLY the one file
 matching your current environment:
 
+- WorkBuddy → `references/workbuddy.md`
 - Claude Code → `references/claude-code.md`
 - Codex → `references/codex.md`
 - OpenClaw → `references/openclaw.md`
 - OpenCode → `references/opencode.md`
 - DeepSeek Harness → `references/dsh.md`
+- Antigravity → `references/antigravity.md`
+- Pi → `references/pi.md`
 
 If you are unsure which agent you are, check these environment markers:
 `DSH_HOME`/`~/.dsh` → DeepSeek Harness; `CODEX_HOME`/`~/.codex` → Codex;
 `~/.openclaw` → OpenClaw; `~/.config/opencode` → OpenCode;
-`CLAUDE_PLUGIN_ROOT` → Claude Code.
+`CODEBUDDY_PLUGIN_ROOT` in WorkBuddy → WorkBuddy; `CLAUDE_PLUGIN_ROOT` in Claude Code → Claude Code;
+`~/.pi/agent` → Pi.
 
 Read that platform file before performing platform-specific diagnosis or
 configuration. Do not read the other platform files.
@@ -155,7 +159,7 @@ model defaults are in your platform reference file.
 
 ## Provider rules
 
-- `provider = ""` or `native` uses the host agent's non-interactive native path (see your platform reference file).
+- Hosts with a native summarizer use it when the provider is empty or `native`. WorkBuddy starts capturing turns once a named API provider is selected.
 - Any other provider value is a name that must exist under `[llm.providers.<name>]`.
 - Model resolution order is task-level `plugins.<platform>.<task>.model`, then named provider model, then built-in default.
 - API keys should be configured as env refs, not pasted into chat.
@@ -166,12 +170,12 @@ Common provider examples:
 ```toml
 [llm.providers.openai]
 type = "openai"
-model = "gpt-5-mini"
+model = "gpt-6-luna"
 api_key = "env:OPENAI_API_KEY"
 
 [llm.providers.anthropic]
 type = "anthropic"
-model = "claude-sonnet-4-6"
+model = "claude-sonnet-5-5"
 api_key = "env:ANTHROPIC_API_KEY"
 
 [llm.providers.gemini]
@@ -184,7 +188,8 @@ Model guidance:
 
 - Normal turn summaries can use small/fast models. See your platform reference file for the native summarize default.
 - Advanced maintenance needs better judgment. See your platform reference file for the native maintenance default.
-- For API providers, defaults are `openai -> gpt-5-mini`, `anthropic -> claude-sonnet-4-6`, and `gemini -> gemini-3-flash-preview`.
+- For API providers, defaults are `openai -> gpt-6-luna`, `anthropic -> claude-sonnet-5-5`, and `gemini -> gemini-3-flash-preview`.
+- MemSearch sends `reasoning_effort="none"` for `gpt-6-luna` summaries and maintenance, which supports Chat Completions function calls. Explicit model settings take precedence; update any retired model pinned in the task, named provider, `llm.model`, or legacy `compact.llm_model` setting when helping users migrate.
 - If quality matters more than cost for maintenance, set `plugins.<platform>.project_review.model` and `plugins.<platform>.user_profile.model` explicitly.
 
 Advanced maintenance runs after the plugin wakes it, only when enabled, journal input changed, and `min_interval_hours` elapsed. `PROJECT.md` and `USER.md` are maintenance artifacts by default and are not automatically indexed.

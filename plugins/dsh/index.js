@@ -61,6 +61,8 @@ const SUMMARIZE_TIMEOUT_MS = 30000
 const CAPTURE_MAX_CHARS = 6000
 const DAILY_FILE_RE = /^\d{4}-\d{2}-\d{2}\.md$/
 const MAINTENANCE_INTERVAL_MS = 6 * 60 * 60 * 1000 // 6h; runner's due-state gates actual runs
+// Three sequential tasks, each allowed ten minutes, plus startup and cleanup.
+const MAINTENANCE_TIMEOUT_MS = (3 * 600 + 60) * 1000
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -151,23 +153,35 @@ function detectMemsearchCmd() {
 function deriveCollection(projectDir, override) {
   if (override) return override
   const absoluteInput = isAbsolute(projectDir) ? projectDir : `${process.cwd()}${sep}${projectDir}`
+  // Match the shell helpers and OpenCode, including Windows short-path spelling.
+  const realpath = process.platform === 'win32' ? realpathSync : realpathSync.native
   let absolute
   try {
     // Preserve symlink/.. semantics before any lexical normalization.
-    absolute = realpathSync.native(absoluteInput)
+    absolute = realpath(absoluteInput)
   } catch {
     absolute = parse(absoluteInput).root
     const parts = absoluteInput.slice(absolute.length).split(process.platform === 'win32' ? /[\\/]/ : /\//)
     for (const part of parts) {
       const candidate = join(absolute, part)
-      try { absolute = realpathSync.native(candidate) } catch { absolute = candidate }
+      try { absolute = realpath(candidate) } catch { absolute = candidate }
     }
   }
+  absolute = normalizeCollectionPath(absolute)
   const sanitized = basename(absolute)
     .replace(/[A-Z]/g, letter => letter.toLowerCase())
     .replace(/[^a-z0-9]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 40)
   const hash = createHash('sha256').update(absolute).digest('hex').slice(0, 8)
   return `ms_${sanitized}_${hash}`
+}
+
+/**
+ * Use the same Windows path separators as the shell helpers and OpenCode's
+ * native fallback so the same project shares one default collection.
+ */
+export function normalizeCollectionPath(absolute) {
+  if (process.platform !== 'win32') return absolute
+  return absolute.replaceAll('\\', '/')
 }
 
 function requireDefaultCollectionSupport(memsearchCmd, projectDir, collection) {
@@ -301,7 +315,9 @@ function hasMemoryFiles(memoryDir) {
 
 /** Local YYYY-MM-DD date string. */
 function todayStr() {
-  return new Date().toISOString().slice(0, 10)
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
 /** Local HH:MM time string. */
@@ -333,19 +349,20 @@ function embeddingFlag(projectDir) {
 /** Fire-and-forget `memsearch index` refresh for a project. */
 function indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, milvusUri) {
   if (!existsSync(memoryDir)) return
-  // Detached indexing survives a headless session that exits after capture.
+  // Detach on POSIX so indexing can outlive a headless session. On Windows,
+  // keep windowsHide effective and keep the host alive until indexing finishes.
   const child = execCommand(memsearchCmd,
     ['index', memoryDir, ...embeddingFlag(projectDir), ...milvusUriFlag(milvusUri), '--default-collection', collection], {
     cwd: projectDir,
     timeout: 120000,
     maxBuffer: 4 * 1024 * 1024,
-    detached: true,
+    detached: process.platform !== 'win32',
     stdio: 'ignore',
     env: { ...process.env, MEMSEARCH_NO_WATCH: '1' },
   }, (error) => {
     if (error) ctx.logger.warn(`[memsearch] background index failed: ${error.message}`)
   })
-  child.unref()
+  if (process.platform !== 'win32') child.unref()
 }
 
 /**
@@ -365,15 +382,15 @@ function runMaintenance(ctx, projectDir, memsearchDir) {
   const child = execCommand(python,
     [runner, '--platform', 'dsh', '--project-dir', projectDir, '--memsearch-dir', memsearchDir], {
     cwd: projectDir,
-    timeout: 180000,
+    timeout: MAINTENANCE_TIMEOUT_MS,
     maxBuffer: 4 * 1024 * 1024,
-    detached: true,
+    detached: process.platform !== 'win32',
     stdio: 'ignore',
     env: { ...process.env, MEMSEARCH_NO_WATCH: '1' },
   }, (error) => {
     if (error) ctx.logger.warn(`[memsearch] maintenance run failed: ${error.message}`)
   })
-  child.unref()
+  if (process.platform !== 'win32') child.unref()
 }
 
 // ---------------------------------------------------------------------------
@@ -433,21 +450,27 @@ function listSkillCandidates(memsearchDir) {
  *
  * Mirrors the other platform plugins: the destination is the first entry of
  * `plugins.<agent>.memory_to_skill.paths` in memsearch config when the user
- * set one (relative entries resolve against the project dir); otherwise DSH's
- * default user-agents skill directory (`~/.agents/skills`), which the
+ * set one (relative entries resolve against the project dir). Bare `~` and
+ * `~/` expand against the home directory; Windows also accepts a backslash
+ * after `~`. Otherwise use DSH's default user-agents skill directory
+ * (`~/.agents/skills`), which the
  * `skill-filesystem` provider watches and loads automatically.
  */
 function resolveSkillInstallTarget(memsearchCmd, projectDir) {
-  const read = readMemsearchConfigValue(memsearchCmd, 'plugins.dsh.memory_to_skill.paths')
-  if (read.ok && read.value) {
-    try {
-      const paths = JSON.parse(read.value)
-      if (Array.isArray(paths) && paths.length > 0) {
-        const first = String(paths[0])
-        return join(first.startsWith('/') ? first : projectDir, first)
-      }
-    } catch { /* fall through to the DSH default */ }
-  }
+  try {
+    // `config get` renders lists with Python repr, not JSON. Use the CLI's
+    // existing machine-readable interface without changing scalar consumers.
+    const output = execCommandSync(memsearchCmd, ['config', 'list', '--json-output'], {
+      encoding: 'utf-8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const paths = JSON.parse(output)?.plugins?.dsh?.memory_to_skill?.paths
+    if (Array.isArray(paths) && paths.length > 0) {
+      const first = String(paths[0])
+      if (first === '~') return homedir()
+      if (first.startsWith('~/') || first.startsWith(`~${sep}`)) return join(homedir(), first.slice(2))
+      return resolve(projectDir, first)
+    }
+  } catch { /* fall through to the DSH default */ }
   return join(process.env.HOME || '', '.agents', 'skills')
 }
 
@@ -532,18 +555,38 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
   // Project dir for a session id (its durable cwd), else the process cwd.
   // A long-lived web surface serves many projects, so we never assume the
   // boot dir is the only one (mirrors the capture path).
-  const projectDirForSession = (sessionId) => {
+  //
+  // Resolution order: a live agent's session cwd, then the session's persisted
+  // header cwd (session headers are immutable), then the process cwd. The
+  // middle step matters on multi-session web surfaces: merely browsing a
+  // conversation does not materialize a live agent for it, so without the
+  // persisted lookup every such request fell back to the boot dir and the
+  // review panel read the wrong project's `.memsearch`.
+  const persistedCwdCache = new Map()
+  const persistedProjectDir = async (sessionId) => {
+    if (persistedCwdCache.has(sessionId)) return persistedCwdCache.get(sessionId)
+    let cwd = undefined
+    try {
+      const stat = await ctx.sessionPersistence?.stat?.(sessionId)
+      cwd = stat?.header?.cwd
+    } catch { /* unknown or unreadable session — keep the boot-dir fallback */ }
+    if (typeof cwd === 'string' && cwd) persistedCwdCache.set(sessionId, cwd)
+    return cwd
+  }
+  const projectDirForSession = async (sessionId) => {
     const agent = ctx.agents?.get?.(sessionId)
-    return projectDirFor(agent?.session)
+    const liveCwd = projectDirFor(agent?.session)
+    if (agent?.session?.header?.cwd) return liveCwd
+    return (await persistedProjectDir(sessionId)) || liveCwd
   }
 
   registerAuthenticatedRoute({
     kind: 'exact',
     path: '/memsearch-dsh/skill-candidates',
-    handler: (req, res) => {
+    handler: async (req, res) => {
       if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' })
       const sessionId = new URL(req.url, 'http://localhost').searchParams.get('sessionId')
-      const projectDir = projectDirForSession(sessionId)
+      const projectDir = await projectDirForSession(sessionId)
       const memoryDir = memsearchDirFor(projectDir)
       sendJson(res, 200, { candidates: listSkillCandidates(memoryDir) })
     },
@@ -578,21 +621,22 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
         return sendJson(res, 200, { ok: true, action, name, injected: true })
       }
       // install: background `memsearch skills install` to the resolved target.
-      // Detached + unref so the install survives the DSH process; the
-      // skill-filesystem watcher picks up the new SKILL.md automatically.
-      const projectDir = projectDirForSession(sessionId)
+      // Run independently of the UI; detach on POSIX and hide the console on
+      // Windows, keeping its host alive until installation finishes. The skill
+      // watcher picks up the new SKILL.md automatically.
+      const projectDir = await projectDirForSession(sessionId)
       const target = resolveSkillInstallTarget(memsearchCmd, projectDir)
       const child = execCommand(memsearchCmd, ['skills', 'install', name, '--path', target], {
         cwd: projectDir,
         timeout: 60000,
         maxBuffer: 4 * 1024 * 1024,
-        detached: true,
+        detached: process.platform !== 'win32',
         stdio: 'ignore',
         env: { ...process.env, MEMSEARCH_NO_WATCH: '1' },
       }, (error) => {
         if (error) ctx.logger.warn(`[memsearch] skill install failed: ${error.message}`)
       })
-      child.unref()
+      if (process.platform !== 'win32') child.unref()
       return sendJson(res, 200, { ok: true, action, name, started: true, target })
     },
   })
@@ -604,7 +648,7 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
       if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' })
       const body = await readJsonBody(req)
       const { sessionId, scope } = body // scope: 'memsearch' (default) | 'candidates'
-      const projectDir = projectDirForSession(sessionId)
+      const projectDir = await projectDirForSession(sessionId)
       const memsearchDir = memsearchDirFor(projectDir)
       const dir = scope === 'candidates' ? join(memsearchDir, 'skill-candidates') : memsearchDir
       if (!existsSync(dir)) {
@@ -632,7 +676,7 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
       if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' })
       const sessionId = new URL(req.url, 'http://localhost').searchParams.get('sessionId')
       const relPath = new URL(req.url, 'http://localhost').searchParams.get('path') || ''
-      const projectDir = projectDirForSession(sessionId)
+      const projectDir = await projectDirForSession(sessionId)
       const memsearchDir = memsearchDirFor(projectDir)
       // Only ever list inside the project's .memsearch tree.
       const abs = safeJoinWithin(memsearchDir, relPath)
@@ -673,7 +717,7 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
       if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' })
       const sessionId = new URL(req.url, 'http://localhost').searchParams.get('sessionId')
       const relPath = new URL(req.url, 'http://localhost').searchParams.get('path') || ''
-      const projectDir = projectDirForSession(sessionId)
+      const projectDir = await projectDirForSession(sessionId)
       const memsearchDir = memsearchDirFor(projectDir)
       const abs = safeJoinWithin(memsearchDir, relPath)
       if (abs === null) return sendJson(res, 400, { error: 'path outside .memsearch' })
@@ -1182,6 +1226,11 @@ export function apply(ctx, config = {}) {
     summarizeEnabled: config.summarizeEnabled !== false,
     summarizeMode: config.summarizeMode,
   }
+  const summarizeTimeoutMs = config.summarizeTimeoutMs
+  // Node timers accept integer milliseconds through the signed 32-bit limit.
+  if (Number.isInteger(summarizeTimeoutMs) && summarizeTimeoutMs > 0 && summarizeTimeoutMs <= 2147483647) {
+    opts.summarizeTimeoutMs = summarizeTimeoutMs
+  }
 
   const memsearchCmd = detectMemsearchCmd()
   // Legacy plugin-config fields were removed in favor of memsearch config /
@@ -1264,7 +1313,7 @@ export function apply(ctx, config = {}) {
   // necessarily `process.cwd()` — the boot directory. Turns are serialized
   // through a promise chain so LLM summarize calls never overlap, and the
   // `captureExists` dedup keeps a turn idempotent if its event replays.
-  const dependencyWarnings = new Set()
+  const captureWarnings = new Set()
   let captureChain = Promise.resolve()
   const enqueueCapture = (work) => {
     captureChain = captureChain
@@ -1296,9 +1345,14 @@ export function apply(ctx, config = {}) {
         // Collapse newlines so the reason stays a single `- ` bullet in the
         // daily file (summarize.py stderr can span lines).
         const reason = String(error.message).replace(/\s+/g, ' ').trim()
-        if (error.code !== 'MEMSEARCH_DEPENDENCY_MISSING' || !dependencyWarnings.has(reason)) {
-          ctx.logger.warn(`[memsearch] summarization failed (${reason}); wrote unavailable note`)
-          if (error.code === 'MEMSEARCH_DEPENDENCY_MISSING') dependencyWarnings.add(reason)
+        const missingCredential = opts.summarizeMode === 'dsh-headless' && /\bMISSING_CREDENTIAL\b/.test(reason)
+        const warning = missingCredential
+          ? 'DSH headless reported MISSING_CREDENTIAL. Use memory-config to check summary credentials.'
+          : `summarization failed (${reason}); wrote unavailable note`
+        const warnOnce = missingCredential || error.code === 'MEMSEARCH_DEPENDENCY_MISSING'
+        if (!warnOnce || !captureWarnings.has(warning)) {
+          ctx.logger.warn(`[memsearch] ${warning}`)
+          if (warnOnce) captureWarnings.add(warning)
         }
         body = `- Memory summary unavailable: ${reason}; transcript content was omitted. Use the transcript anchor for progressive disclosure.`
       }
@@ -1335,7 +1389,7 @@ export function apply(ctx, config = {}) {
       const projectDir = bootProjectDir
       const memoryDir = memoryDirFor(projectDir)
       if (!existsSync(memoryDir)) return
-      runMaintenance(ctx, projectDir, memoryDir)
+      runMaintenance(ctx, projectDir, memsearchDirFor(projectDir))
     } catch (error) {
       ctx.logger.warn(`[memsearch] maintenance timer failed: ${error.message}`)
     }
@@ -1347,7 +1401,7 @@ export function apply(ctx, config = {}) {
       const projectDir = projectDirFor(session)
       const memoryDir = memoryDirFor(projectDir)
       if (!existsSync(memoryDir)) return
-      runMaintenance(ctx, projectDir, memoryDir)
+      runMaintenance(ctx, projectDir, memsearchDirFor(projectDir))
     } catch (error) {
       ctx.logger.warn(`[memsearch] maintenance listener failed: ${error.message}`)
     }

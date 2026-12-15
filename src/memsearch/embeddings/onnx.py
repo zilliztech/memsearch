@@ -140,8 +140,8 @@ class OnnxEmbedding:
         import numpy as np
 
         encoded = self._tokenizer.encode_batch(texts)
-        input_ids = np.array([e.ids for e in encoded])
-        attention_mask = np.array([e.attention_mask for e in encoded])
+        input_ids = np.array([e.ids for e in encoded], dtype=np.int64)
+        attention_mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
         feed = {
             "input_ids": input_ids,
             "attention_mask": attention_mask,

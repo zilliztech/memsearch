@@ -1,6 +1,6 @@
 {
   "name": "@zilliz/memsearch-dsh",
-  "version": "0.1.8",
+  "version": "0.1.14",
   "description": "MemSearch plugin for DeepSeek Harness: shared markdown memory across agents, with capture, on-demand recall, memory-recall skill, and a skill-candidate review panel.",
   "type": "module",
   "main": "index.js",
@@ -39,7 +39,8 @@
     "plugin"
   ],
   "scripts": {
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "test:integration": "node --test tests/maintenance.integration.js"
   },
   "dsh": {
     "bundle": {

@@ -9,7 +9,9 @@ from tests.opencode_v2_fixtures import SCRIPTS, Fixture, parser, reader
 
 
 def test_readonly_explicit_escaped_db_and_turn_context(tmp_path):
-    f = Fixture(tmp_path / "project", tmp_path / "space # ? 数据.db")
+    # Windows reserves '?'; '%' still exercises SQLite URI escaping there.
+    filename = "space # % 数据.db" if sys.platform == "win32" else "space # ? 数据.db"
+    f = Fixture(tmp_path / "project", tmp_path / filename)
     f.turn()
     f.turn(30)
     before = f.path.read_bytes()

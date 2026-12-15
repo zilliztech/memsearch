@@ -1,0 +1,35 @@
+name: Hook append compatibility
+
+on:
+  pull_request:
+    paths:
+      - 'plugins/claude-code/hooks/**'
+      - 'plugins/codex/hooks/**'
+      - 'tests/test_stop_hook_atomic_append.py'
+      - '.github/workflows/hook-append.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'plugins/claude-code/hooks/**'
+      - 'plugins/codex/hooks/**'
+      - 'tests/test_stop_hook_atomic_append.py'
+      - '.github/workflows/hook-append.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  append:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.12'
+      - name: Check concurrent hook appends
+        run: uv run --no-project --with pytest python -m pytest tests/test_stop_hook_atomic_append.py -q

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -199,6 +200,80 @@ async def test_initial_index_and_live_watch_share_ignore_policy(tmp_path: Path) 
 
     assert str(live_included) in store.indexed_sources()
     assert str(live_ignored) not in store.indexed_sources()
+
+
+@pytest.mark.asyncio
+async def test_watch_indexes_every_file_changed_in_the_same_window(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    ms, store = make_memsearch([docs])
+    original_index_file = ms.index_file
+
+    async def slow_index_file(path: Path) -> int:
+        await asyncio.sleep(0.3)
+        return await original_index_file(path)
+
+    ms.index_file = slow_index_file
+    errors: list[BaseException] = []
+
+    watcher = ms.watch(debounce_ms=50, on_error=lambda event_type, exc, path: errors.append(exc))
+    try:
+        notes = [write_note(docs / f"{name}.md", f"# {name}\n\ntext {name}\n") for name in "abc"]
+        deadline = asyncio.get_running_loop().time() + 5
+        while store.indexed_sources() != {str(note) for note in notes} and not errors:
+            if asyncio.get_running_loop().time() >= deadline:
+                break
+            await asyncio.sleep(0.02)
+    finally:
+        watcher.stop()
+
+    assert errors == []
+    assert store.indexed_sources() == {str(note) for note in notes}
+
+
+@pytest.mark.asyncio
+async def test_watch_delete_waits_for_in_flight_index(tmp_path: Path) -> None:
+    ms, store = make_memsearch([tmp_path])
+    embedding_started = threading.Event()
+    release_embedding = threading.Event()
+    delete_started = threading.Event()
+    deleted = threading.Event()
+    indexed = threading.Event()
+    errors: list[BaseException] = []
+
+    async def slow_embed(texts: list[str]) -> list[list[float]]:
+        embedding_started.set()
+        assert await asyncio.to_thread(release_embedding.wait, 5)
+        return [[0.0] * 4 for _ in texts]
+
+    ms._embedder.embed = slow_embed
+
+    def on_event(event_type: str, summary: str, path: Path) -> None:
+        (deleted if event_type == "deleted" else indexed).set()
+
+    watcher = ms.watch(debounce_ms=30, on_event=on_event, on_error=lambda kind, exc, path: errors.append(exc))
+    original_callback = watcher._handler._callback
+
+    def callback(event_type: str, path: Path) -> None:
+        if event_type == "deleted":
+            delete_started.set()
+        original_callback(event_type, path)
+
+    watcher._handler._callback = callback
+    try:
+        note = write_note(tmp_path / "note.md", "# Note\n\nRemoved during embedding.\n")
+        assert await asyncio.to_thread(embedding_started.wait, 5)
+        note.unlink()
+        assert await asyncio.to_thread(delete_started.wait, 5)
+        release_embedding.set()
+        assert await asyncio.to_thread(indexed.wait, 5)
+        assert await asyncio.to_thread(deleted.wait, 5)
+    finally:
+        release_embedding.set()
+        watcher.stop()
+
+    assert errors == []
+    assert store.indexed_sources() == set()
 
 
 @pytest.mark.asyncio

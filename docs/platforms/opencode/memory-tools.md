@@ -12,7 +12,7 @@ Search first, evaluate relevance, then expand promising chunks. For a claim requ
 
 Omitting `db_path` uses the current host database already resolved by the plugin. Supplying it selects that explicit database, including when an anchor points to another database; copy the anchor's path exactly. A lookup failure in the selected database is reported without retrying against the default database. Session ownership remains mandatory in either case.
 
-Search and expansion attempt pending capture/index recovery first. A recovery diagnostic does not erase existing memories; older L1/L2 results remain useful. Transcript lookup reads the selected database directly and read-only, without requiring a sidecar or model inference. Its bounded rendering excludes tool output and reasoning.
+Search and expansion give active capture one second to finish, then pause it to query saved memories. Capture resumes after the query. Results carry a brief hint when summaries or indexing are pending. A recovery diagnostic does not erase existing memories; older L1/L2 results remain useful. Transcript lookup reads the selected database directly and read-only, without requiring a sidecar or model inference. Its bounded rendering excludes tool output and reasoning.
 
 If a referenced database, session or turn is absent, report that the original dialogue could not be verified. Search and expansion results can still provide useful context; distinguish those summaries from verified original dialogue.
 
@@ -21,5 +21,11 @@ The packaged `memory-recall` Skill guides this workflow. `memory-config` diagnos
 Tools are available independently of these Skills. OpenCode lists the Skills for the model to select or the user to invoke; their full instructions are loaded on invocation.
 
 ## Troubleshooting
+
+If startup reports that MemSearch is unavailable in the helper's Python environment,
+set `MEMSEARCH_PYTHON` to the Python executable in the environment containing
+MemSearch, then restart OpenCode. This is useful for pipx installs with a custom
+`memsearch` shell wrapper. With `uv` on `PATH`, the helper can provision its Python
+environment automatically.
 
 For loading or transcript errors, check the actual loaded plugin and OpenCode versions, then the anchor's database path and session/turn. Plugin 0.4.0 supports OpenCode `>=2.0.32 <3`; OpenCode 1.x users can pin `@zilliz/memsearch-opencode@0.3.17` in their `plugin` array. If earlier conversations need migration, follow [OpenCode's migration guide](https://opencode.ai/v2/docs/migrate-v1); MemSearch leaves that database and the Markdown anchors unchanged.

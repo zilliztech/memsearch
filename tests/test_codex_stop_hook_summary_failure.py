@@ -73,9 +73,9 @@ def _run_worker(tmp_path: Path, accepted_model: str, *, timeout_status: int | No
 
 
 def test_codex_stop_default_model_is_accepted_by_chatgpt_account(tmp_path: Path) -> None:
-    content, models = _run_worker(tmp_path, accepted_model="gpt-6-luna")
+    content, models = _run_worker(tmp_path, accepted_model="gpt-6-sol")
 
-    assert models == ["gpt-6-luna"]
+    assert models == ["gpt-6-sol"]
     assert "- Codex summarized the turn." in content
     assert "Memory summary unavailable" not in content
 
@@ -92,7 +92,7 @@ def test_codex_stop_marks_failed_summary_instead_of_passing_off_fallback(tmp_pat
 
 def test_codex_stop_marks_timed_out_summary(tmp_path: Path) -> None:
     # status 124 is what `timeout` returns when it kills the summarizer
-    content, _ = _run_worker(tmp_path, accepted_model="gpt-6-luna", timeout_status=124)
+    content, _ = _run_worker(tmp_path, accepted_model="gpt-6-sol", timeout_status=124)
 
     assert "- Memory summary unavailable: summarizer timed out" in content
     assert "summarizer exited with status" not in content

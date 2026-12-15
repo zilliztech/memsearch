@@ -14,6 +14,8 @@ from typing import Any
 
 from .config import resolve_env_ref
 
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+
 COMPACT_PROMPT = """\
 You are a knowledge compression assistant. Given the following chunks of text \
 from a knowledge base, create a concise but comprehensive summary that preserves \
@@ -69,9 +71,9 @@ async def compact_chunks(
     prompt = template.format(chunks=combined)
 
     if llm_provider == "openai":
-        return await _compact_openai(prompt, model or "gpt-5-mini", base_url=base_url, api_key=api_key)
+        return await _compact_openai(prompt, model or DEFAULT_OPENAI_MODEL, base_url=base_url, api_key=api_key)
     elif llm_provider == "anthropic":
-        return await _compact_anthropic(prompt, model or "claude-sonnet-4-6")
+        return await _compact_anthropic(prompt, model or "claude-sonnet-5-5")
     elif llm_provider == "gemini":
         return await _compact_gemini(prompt, model or "gemini-3-flash-preview")
     else:
@@ -89,14 +91,23 @@ async def summarize_text(
     """Summarize preformatted text with a memsearch-managed LLM provider."""
     provider = "openai" if llm_provider == "openai-compatible" else llm_provider
     if provider == "openai":
-        return await _compact_openai(prompt, model or "gpt-5-mini", base_url=base_url, api_key=api_key)
+        return await _compact_openai(prompt, model or DEFAULT_OPENAI_MODEL, base_url=base_url, api_key=api_key)
     if provider == "anthropic":
-        return await _compact_anthropic(prompt, model or "claude-sonnet-4-6")
+        return await _compact_anthropic(prompt, model or "claude-sonnet-5-5")
     if provider == "gemini":
         return await _compact_gemini(prompt, model or "gemini-3-flash-preview")
     raise ValueError(
         f"Unknown LLM provider type {llm_provider!r}. Available: openai, openai-compatible, anthropic, gemini"
     )
+
+
+def openai_chat_kwargs(model: str) -> dict[str, str]:
+    """Model options shared by text summaries and tool-assisted maintenance."""
+    kwargs = {"model": model}
+    if model == "gpt-6-luna":
+        # GPT-6 Luna supports Chat Completions function calls with reasoning disabled.
+        kwargs["reasoning_effort"] = "none"
+    return kwargs
 
 
 async def _compact_openai(prompt: str, model: str, *, base_url: str | None = None, api_key: str | None = None) -> str:
@@ -111,8 +122,8 @@ async def _compact_openai(prompt: str, model: str, *, base_url: str | None = Non
 
     client = openai.AsyncOpenAI(**kwargs)
     resp = await client.chat.completions.create(
-        model=model,
         messages=[{"role": "user", "content": prompt}],
+        **openai_chat_kwargs(model),
     )
     return resp.choices[0].message.content or ""
 
@@ -121,10 +132,16 @@ async def _compact_anthropic(prompt: str, model: str) -> str:
     import anthropic
 
     client = anthropic.AsyncAnthropic()  # reads ANTHROPIC_API_KEY
+    kwargs: dict[str, Any] = {}
+    if model == "claude-sonnet-5-5":
+        # Without tools, this mode skips thinking and returns only text.
+        # extra_body supports the minimum Anthropic SDK version as well.
+        kwargs["extra_body"] = {"thinking": {"type": "between_tools"}}
     resp = await client.messages.create(
         model=model,
         max_tokens=4096,
         messages=[{"role": "user", "content": prompt}],
+        **kwargs,
     )
     # A model may emit a ThinkingBlock before the TextBlock, in which case
     # content[0] has no .text and indexing it raises AttributeError. Pick the

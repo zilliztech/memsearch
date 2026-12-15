@@ -32,6 +32,16 @@ review   ── web UI dock panel ──> GET/POST /memsearch-dsh/* ──> list
 dsh plugin --profile web add @zilliz/memsearch-dsh
 ```
 
+For default summaries with an API key saved on DSH's **Models** page, give
+`headless` jobs access to saved keys. Add or update this top-level entry in
+`~/.dsh/profiles/headless/cordis.patch.yml`, or ask `memory-config` to do it.
+
+```yaml
+- id: credentials
+  name: '@deepseek-ai/dsh-credentials-local'
+  disabled: false
+```
+
 ### From source (development)
 
 ```bash
@@ -48,6 +58,23 @@ dsh plugin --profile web add /path/to/memsearch/plugins/dsh
 > Replace `web` with your profile name (`headless`, `tui`, ...), and restart
 > DSH for the profile (or start a new session) so the plugin mounts.
 
+### Development tests
+
+Run `npm test` in `plugins/dsh` for the Node tests. The maintenance integration
+suite also requires the Python core from this checkout:
+
+```bash
+# From the repository root
+uv sync --locked
+cd plugins/dsh
+uv run --project ../.. npm run test:integration
+```
+
+The integration suite invokes the registered timer and session callbacks through
+runtime process spawning and the real Python maintenance runner. It replaces
+only native LLM generation with deterministic local output; no model service,
+embeddings, database, or running DSH host is needed. CI runs both suites.
+
 ### Manual patch insertion (no `dsh plugin`)
 
 Append this row to the profile's `cordis.patch.yml` and make sure
@@ -60,11 +87,10 @@ Append this row to the profile's `cordis.patch.yml` and make sure
       name: '@zilliz/memsearch-dsh'
 ```
 
-### Verify it loaded
+### Verify capture
 
-Start DSH and check the session log for the plugin mount, or confirm the
-`memory-recall` skill is available through the `skill` tool. Captured turns
-land in `<project>/.memsearch/memory/YYYY-MM-DD.md`.
+Complete a turn, then open today's file in `<project>/.memsearch/memory/`
+and check for a summary of what you discussed.
 
 ## Configuration
 
@@ -80,7 +106,8 @@ block (patch the `memsearch` row you inserted). All keys are optional.
 | `captureEnabled` | bool | `true` | Capture completed turns into memory. |
 | `injectEnabled` | bool | `true` | Remind the agent to use memory-recall before each turn's first step when memory exists. |
 | `summarizeEnabled` | bool | `true` | Summarize turns before writing (on failure a short unavailable note is written, never a raw dump). |
-| `summarizeMode` | string | `auto` | Summarizer backend. `auto` (default) mirrors the other platform plugins: if `[plugins.dsh.summarize] provider` is set in memsearch config, it uses `custom-llm`; otherwise `dsh-headless` (zero-config DSH agent). Explicit `dsh-headless` / `custom-llm` pin the backend. |
+| `summarizeMode` | string | `auto` | Use `custom-llm` when `[plugins.dsh.summarize] provider` is set, or `dsh-headless` otherwise. Select either backend explicitly to pin it. |
+| `summarizeTimeoutMs` | integer | `30000` | Per-turn summary timeout in milliseconds, for both backends. For slower models, set e.g. `120000`; later summaries wait in the queue. Accepts 1–2147483647; other values use the default. |
 
 Everything else — provider/model, Milvus, collection, memory dir — comes from
 **memsearch config / environment**, exactly like the other platform plugins
@@ -91,9 +118,14 @@ Everything else — provider/model, Milvus, collection, memory dir — comes fro
   `custom-llm` section below).
 - **Milvus** → `[milvus] uri` in memsearch config.
 - **Collection** → derived from the project path (`derive-collection.sh`),
-  or `--collection` passed to the memsearch CLI.
+  overridden by `[milvus] collection` in memsearch config or `--collection`
+  passed to the memsearch CLI.
 - **Memory dir** → `MEMSEARCH_DIR` env (explicit → global scope), else
   `<project>/.memsearch`.
+
+When upgrading from a Windows version that used a separate DSH collection,
+startup rebuilds the shared index from existing Markdown. The original files
+and old collection are retained; explicit `[milvus] collection` settings still apply.
 
 ### Maintenance tasks (PROJECT.md / USER.md / skills)
 
@@ -136,14 +168,14 @@ a direct LLM call; configure nothing and you get a headless agent.
   - if `[plugins.dsh.summarize] provider` is set in memsearch config
     (`~/.memsearch/config.toml`, same place the other plugins read), use
     `custom-llm` with that provider/model;
-  - otherwise use `dsh-headless` (zero-config DSH agent).
+  - otherwise use `dsh-headless`.
   This means the plugin behaves like the other four: **configure a provider
   → direct LLM; configure nothing → headless**.
 - **`dsh-headless`** — boots a one-shot DSH headless agent
   (`dsh --profile headless "<summarize task>"`) to write the notes, mirroring
-  how the other plugins reuse their own agent's headless mode. Zero-config for
-  anyone already using DSH: the sub-agent's model is the deployment's
-  `agent-default-model` — the user layer of `~/.dsh/settings.yaml` (the same
+  how the other plugins reuse their own agent's headless mode. The sub-agent
+  uses the deployment's `agent-default-model` — the user layer of
+  `~/.dsh/settings.yaml` (the same
   selection the Web UI model settings write) wins over any patch, so **the
   `[plugins.dsh.summarize]` provider/model do NOT apply here** — change the
   model in DSH settings (`agent-default-model:` in `~/.dsh/settings.yaml`, or
@@ -206,6 +238,9 @@ through the DSH logger.
   maintenance work is executed by a one-shot DSH headless agent (the same
   `dsh --profile headless` mechanism as summarization), booted with
   `MEMSEARCH_DSH_SUMMARIZE=1` so the plugin stays inert inside it.
+  Each native maintenance call has a ten-minute limit; the full runner allows
+  31 minutes for all three tasks and cleanup. Failed tasks can retry on a later
+  trigger, and interrupted runs do not permanently block maintenance.
 - **Skill review panel (web only)** — a non-blocking dock strip above the
   composer (registered into the `conversation.input.dock` slot) lists skill
   candidates distilled into `.memsearch/skill-candidates/`. It is served by the
@@ -225,8 +260,11 @@ through the DSH logger.
       (relative entries resolve against the project dir), else the DSH default
       `~/.agents/skills`, which the `skill-filesystem` provider watches and
       loads automatically.
-  The project directory is resolved from the session id (its durable cwd), so
-  the panel reflects the project of the session you are viewing on a
+  The project directory is resolved from the session id: a live agent's
+  session cwd first, then the session's persisted header cwd (so merely
+  browsing an old conversation — no live agent yet — still shows that
+  conversation's project, not the boot directory), finally the process cwd.
+  The panel therefore reflects the project of the session you are viewing on a
   multi-project web surface. The routes are registered once the DSH web server
   service becomes available (the memsearch plugin mounts in the base bundle
   layer, before the web server starts; `apply` retries on a 1s unref'd timer).
@@ -261,6 +299,10 @@ files and the Milvus index are left untouched.
   heading and transcript-anchor format.
 
 ### Command setup
+
+Windows background work runs with hidden consoles. DSH waits for indexing,
+enabled maintenance, and skill installation to finish or time out before a
+normal process exit; chat processing stays asynchronous.
 
 The plugin uses explicit command settings first.
 `DSH_CLI` selects the headless DSH entry, `MEMSEARCH_CMD` selects MemSearch,

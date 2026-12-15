@@ -97,11 +97,20 @@ _resolve_symlinks() {
 # `--version` spawns a second Python interpreter (~0.3s warm, several seconds
 # cold) purely to render a status string. Prints nothing when no dist-info is
 # discoverable (uvx, editable installs) so callers can fall back to the CLI.
+# A mise shim resolves to the `mise` binary, whose directory holds no dist-info,
+# so `mise which memsearch` supplies the real install path instead. mise picks
+# the version per directory, so ask it from the project dir, like every other
+# CLI call in the hooks.
 _installed_version_from_dist_info() {
   local bin real candidate
   bin=$(command -v memsearch 2>/dev/null) || return 0
   [ -n "$bin" ] || return 0
   real=$(_resolve_symlinks "$bin")
+  if [ "${real##*/}" = "mise" ]; then
+    bin=$(_run_in_project "$real" which memsearch 2>/dev/null) || return 0
+    [ -n "$bin" ] || return 0
+    real=$(_resolve_symlinks "$bin")
+  fi
   for candidate in "${real%/bin/memsearch}"/lib/python*/site-packages/memsearch-*.dist-info; do
     [ -d "$candidate" ] || continue
     candidate=${candidate##*/memsearch-}
@@ -271,10 +280,12 @@ else
   fi
 fi
 
-case "$PROJECT_DIR" in
-  /*) ;;
-  *) PROJECT_DIR="$(pwd)/$PROJECT_DIR" ;;
-esac
+# Git Bash accepts both drive-path spellings from Windows hosts.
+if [[ ( $OSTYPE == msys* || $OSTYPE == cygwin* ) && "$PROJECT_DIR" == [A-Za-z]:[/\\]* ]]; then
+  PROJECT_DIR="${PROJECT_DIR//\\//}"
+elif [[ "$PROJECT_DIR" != /* ]]; then
+  PROJECT_DIR="$(pwd)/$PROJECT_DIR"
+fi
 
 _GIT_ROOT="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "")"
 if [ -n "$_GIT_ROOT" ]; then
