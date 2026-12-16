@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import threading
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -295,3 +297,31 @@ async def test_deletion_only_validates_provider_before_removing_chunks(
             else:
                 await second.index()
         assert second.store.hashes_by_source(str(note.resolve())) == before
+
+
+def test_concurrent_first_use_builds_provider_once(
+    tmp_path: Path, docs: Path, provider: tuple[list[dict], dict[str, int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls, _ = provider
+    fake = core.get_provider
+
+    def slow_get_provider(*args, **kwargs):
+        time.sleep(0.05)  # widen the race window
+        return fake(*args, **kwargs)
+
+    monkeypatch.setattr(core, "get_provider", slow_get_provider)
+    with _ms(tmp_path, docs) as ms:
+        barrier = threading.Barrier(8)
+        seen: list[object] = []
+
+        def use() -> None:
+            barrier.wait()
+            seen.append(ms._embedder)
+
+        threads = [threading.Thread(target=use) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(calls) == 1
+        assert len({id(e) for e in seen}) == 1

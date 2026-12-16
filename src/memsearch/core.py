@@ -99,6 +99,7 @@ class MemSearch:
             embedding_model if embedding_model is not None else DEFAULT_MODELS.get(embedding_provider)
         )
         self._embedder_instance: EmbeddingProvider | None = None
+        self._embedder_lock = threading.Lock()
         # dimension stays unknown until the embedder loads; the existing
         # collection's dimension is checked then (see ``_embedder``).
         self._store = MilvusStore(
@@ -118,9 +119,11 @@ class MemSearch:
     @property
     def _embedder(self) -> EmbeddingProvider:
         if self._embedder_instance is None:
-            embedder = get_provider(self._embedding_provider, **self._embedder_kwargs)
-            self._store.set_dimension(embedder.dimension)
-            self._embedder_instance = embedder
+            with self._embedder_lock:  # the watcher and API callers may race to the first use
+                if self._embedder_instance is None:
+                    embedder = get_provider(self._embedding_provider, **self._embedder_kwargs)
+                    self._store.set_dimension(embedder.dimension)
+                    self._embedder_instance = embedder
         return self._embedder_instance
 
     @_embedder.setter
