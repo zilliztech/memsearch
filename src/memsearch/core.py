@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -22,6 +23,32 @@ from .scanner import ScannedFile, scan_paths, should_index_path
 from .store import MilvusStore
 
 logger = logging.getLogger(__name__)
+
+
+def _milvus_string(value: str) -> str:
+    """Quote *value* as a Milvus filter string literal."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _source_prefix_filter(prefix_path: Path) -> str:
+    """Filter for chunks whose ``source`` starts with *prefix_path*.
+
+    A string range is used instead of ``LIKE`` so that ``%`` and ``_`` in a
+    path are matched literally rather than as wildcards. An existing directory
+    only matches the files under it, not sibling paths that share its string
+    prefix (``notes`` vs ``notes-old``).
+    """
+    prefix = str(prefix_path)
+    if prefix_path.is_dir():
+        base = prefix.rstrip(os.sep)
+        lower, upper = base + os.sep, base + chr(ord(os.sep) + 1)
+        return (
+            f"(source == {_milvus_string(base)} or "
+            f"(source >= {_milvus_string(lower)} and source < {_milvus_string(upper)}))"
+        )
+    upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    return f"(source >= {_milvus_string(prefix)} and source < {_milvus_string(upper)})"
 
 
 class MemSearch:
@@ -248,9 +275,7 @@ class MemSearch:
         self._store._require_collection()
         filter_expr = ""
         if source_prefix is not None:
-            prefix = str(Path(source_prefix).expanduser().resolve())
-            escaped = prefix.replace("\\", "\\\\").replace('"', '\\"')
-            filter_expr = f'source like "{escaped}%"'
+            filter_expr = _source_prefix_filter(Path(source_prefix).expanduser().resolve())
 
         embeddings = await self._embedder.embed([query])
         fetch_k = top_k * 3 if self._reranker_model else top_k
