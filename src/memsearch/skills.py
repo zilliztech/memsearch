@@ -269,8 +269,13 @@ def _git_blob_hash(content: str | bytes) -> str:
 
 
 def _skill_file_hash(path: Path) -> str:
+    # Recorded hashes are computed from LF-normalized text (``read_text`` uses
+    # universal newlines), but Windows text mode stores ``SKILL.md`` with CRLF
+    # endings. Normalize line endings before hashing so the comparison stays
+    # meaningful and already-affected stores self-heal on upgrade.
     try:
-        return _git_blob_hash(path.read_bytes())
+        data = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        return _git_blob_hash(data)
     except OSError:
         return ""
 
@@ -371,13 +376,16 @@ def _write_candidate(root: Path, skill: dict[str, Any]) -> str:
         meta["description"] = skill["description"]
         meta["content_hash"] = _git_blob_hash(skill_md)
         meta["updated_at"] = _now()
-        (skill_dir / "SKILL.md").write_text(skill_md, encoding="utf-8")
+        # Keep SKILL.md platform-stable on disk: text mode would otherwise
+        # translate \n to \r\n on Windows and desync the stored bytes from the
+        # recorded (LF-normalized) content hashes.
+        (skill_dir / "SKILL.md").write_text(skill_md, encoding="utf-8", newline="\n")
         meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         return "updated"
 
     skill_dir.mkdir(parents=True, exist_ok=True)
     skill_md = _render_skill_md(name, skill["description"], skill["body"])
-    (skill_dir / "SKILL.md").write_text(skill_md, encoding="utf-8")
+    (skill_dir / "SKILL.md").write_text(skill_md, encoding="utf-8", newline="\n")
     now = _now()
     meta = {
         "name": name,
@@ -565,7 +573,7 @@ def install(
         dest_dir = base / skill_dir.name
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / "SKILL.md"
-        dest.write_text(skill_md, encoding="utf-8")
+        dest.write_text(skill_md, encoding="utf-8", newline="\n")
         installed.append(str(dest))
 
     meta_path = skill_dir / "meta.json"
