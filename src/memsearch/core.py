@@ -180,14 +180,6 @@ class MemSearch:
         chunk_ids = {compute_chunk_id(c.source, c.start_line, c.end_line, c.content_hash, model) for c in chunks}
         old_ids = self._store.hashes_by_source(source)
 
-        # Delete stale chunks that are no longer in the file
-        stale = old_ids - chunk_ids
-        if stale:
-            self._store.delete_by_hashes(list(stale))
-
-        if not chunks:
-            return 0
-
         if not force:
             # Only embed chunks whose ID doesn't already exist
             chunks = [
@@ -195,10 +187,13 @@ class MemSearch:
                 for c in chunks
                 if compute_chunk_id(c.source, c.start_line, c.end_line, c.content_hash, model) not in old_ids
             ]
-            if not chunks:
-                return 0
 
-        return await self._embed_and_store(chunks)
+        # Keep the previous index if embedding or storing replacements fails.
+        indexed = await self._embed_and_store(chunks)
+        stale = old_ids - chunk_ids
+        if stale:
+            self._store.delete_by_hashes(list(stale))
+        return indexed
 
     async def _embed_and_store(self, chunks: list[Chunk]) -> int:
         if not chunks:
