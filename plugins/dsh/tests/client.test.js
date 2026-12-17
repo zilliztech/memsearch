@@ -3,13 +3,46 @@ import fs from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
 
-function createHarness() {
+function createConfigForm(options = {}) {
+  const ready = options.status === undefined || options.status === 'ready'
+  const value = options.hideSkillDock === undefined ? { hideSkillDock: false } : { hideSkillDock: options.hideSkillDock }
+  let snapshot = {
+    status: ready ? 'ready' : options.status,
+    value: ready ? value : undefined,
+    writable: true,
+    revision: 1,
+  }
+  const listeners = new Set()
+  const setCalls = []
+  const form = {
+    getSnapshot() { return snapshot },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    async set(field, next) {
+      setCalls.push([field, next])
+      if (options.failSet) return false
+      snapshot = {
+        ...snapshot,
+        revision: snapshot.revision + 1,
+        value: { ...snapshot.value, [field]: next },
+      }
+      for (const listener of [...listeners]) listener()
+      return true
+    },
+  }
+  return { form, setCalls }
+}
+
+function createHarness(options = {}) {
   let cursor = 0
   let stateValues = []
   let stateSetters = []
   const refs = []
   let moduleDefinition
   let dockRenderer
+  let settingsRenderer
 
   const React = {
     createElement(type, props, ...children) {
@@ -38,6 +71,9 @@ function createHarness() {
       if (!refs[index]) refs[index] = { current: initial }
       return refs[index]
     },
+    useSyncExternalStore(_subscribe, getSnapshot) {
+      return getSnapshot()
+    },
   }
 
   const context = vm.createContext({
@@ -55,15 +91,50 @@ function createHarness() {
     assert.equal(name, 'react')
     return React
   })
+  const { form, setCalls } = createConfigForm(options)
+  const locales = new Map()
+  const locale = {
+    register(namespace, dictionaries) {
+      locales.set(namespace, dictionaries)
+    },
+    bind(namespace) {
+      return (key) => {
+        const dictionaries = locales.get(namespace)
+        return (dictionaries && (dictionaries.en?.[key] ?? dictionaries.zh?.[key])) ?? key
+      }
+    },
+  }
   const slots = {
     inject(_name, register) {
       register()
     },
-    register(_meta, renderer) {
-      dockRenderer = renderer
+    register(meta, renderer) {
+      if (meta.name === 'conversation.input.dock') dockRenderer = renderer
+      if (meta.name === 'settings.section') settingsRenderer = renderer
     },
   }
-  client.apply({ get: () => slots })
+  const configForms = {
+    get(entryId) {
+      assert.equal(entryId, 'memsearch')
+      return form
+    },
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'slots') return slots
+      if (name === 'configForms') return configForms
+      if (name === 'locale') return locale
+      return undefined
+    },
+    slots,
+    configForms,
+    locale,
+    effect(callback) {
+      const dispose = callback()
+      return typeof dispose === 'function' ? () => dispose() : undefined
+    },
+  }
+  client.apply(ctx)
 
   function renderWith(values, setters = []) {
     cursor = 0
@@ -72,18 +143,36 @@ function createHarness() {
   }
 
   renderWith([[], false, true, {}, null, null])
-  const panelElement = dockRenderer({ sessionId: 'session-1' })
-  const panelTree = panelElement.type(panelElement.props)
-  const browserElement = findElement(panelTree, (element) => (
-    typeof element.type === 'function' && element.type.name === 'MemsearchBrowser'
-  ))
-  assert.ok(browserElement, 'MemsearchBrowser component is reachable from the expanded panel')
+  const panelElement = dockRenderer === undefined ? null : renderDock(dockRenderer)
+  let Browser = null
+  if (panelElement !== null) {
+    const panelTree = panelElement.type(panelElement.props)
+    const browserElement = findElement(panelTree, (element) => (
+      typeof element.type === 'function' && element.type.name === 'MemsearchBrowser'
+    ))
+    assert.ok(browserElement, 'MemsearchBrowser component is reachable from the expanded panel')
+    Browser = browserElement.type
+  }
 
   return {
-    Browser: browserElement.type,
+    Browser,
     context,
     renderWith,
+    formState: { form, setCalls },
+    dockRenderer,
+    settingsRenderer,
+    locale,
+    slots,
+    client,
   }
+}
+
+function renderDock(dockRenderer, props = { sessionId: 'session-1' }) {
+  let element = dockRenderer(props)
+  if (element !== null && typeof element.type === 'function' && element.type.name !== 'SkillReviewPanel') {
+    element = element.type(element.props)
+  }
+  return element
 }
 
 function visit(value, callback) {
@@ -177,4 +266,47 @@ test('an older file response cannot replace a newer preview after rerender', asy
 
   assert.equal(previewUpdates.at(-1).text, 'SECOND')
   assert.ok(!previewUpdates.some((update) => update.text === 'FIRST'))
+})
+
+test('dock is hidden when the persisted hideSkillDock setting is true', () => {
+  const { dockRenderer } = createHarness({ hideSkillDock: true })
+  assert.equal(renderDock(dockRenderer), null)
+})
+
+test('dock stays visible when settings cannot be read yet or are unavailable', () => {
+  for (const status of ['loading', 'unavailable']) {
+    const { dockRenderer } = createHarness({ status })
+    const panel = renderDock(dockRenderer)
+    assert.ok(panel, 'dock is not hidden while settings are ' + status)
+    assert.equal(panel.type.name, 'SkillReviewPanel')
+  }
+})
+
+test('the settings switch writes hideSkillDock true and hides the dock', async () => {
+  const h = createHarness()
+  h.renderWith([])
+  const page = h.settingsRenderer({ close() {} })
+  assert.ok(page, 'the MemSearch settings page is registered')
+  const tree = page.type(page.props)
+  const toggle = findElement(tree, (element) => element.props?.role === 'switch')
+  assert.ok(toggle, 'the settings page renders a switch')
+  assert.equal(toggle.props['aria-checked'], false)
+  await toggle.props.onClick()
+  await flushPromises()
+  assert.deepEqual(h.formState.setCalls, [['hideSkillDock', true]])
+  assert.equal(h.formState.form.getSnapshot().value.hideSkillDock, true)
+  assert.equal(renderDock(h.dockRenderer), null)
+})
+
+test('the settings switch reflects and reverses an already hidden dock', async () => {
+  const h = createHarness({ hideSkillDock: true })
+  h.renderWith([])
+  const page = h.settingsRenderer({ close() {} })
+  const tree = page.type(page.props)
+  const toggle = findElement(tree, (element) => element.props?.role === 'switch')
+  assert.equal(toggle.props['aria-checked'], true)
+  await toggle.props.onClick()
+  await flushPromises()
+  assert.deepEqual(h.formState.setCalls, [['hideSkillDock', false]])
+  assert.ok(renderDock(h.dockRenderer), 'the dock is visible again after switching it off')
 })

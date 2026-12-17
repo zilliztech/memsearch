@@ -43,6 +43,7 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, parse, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import Schema from '@deepseek-ai/schemastery'
 
 const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
 
@@ -54,6 +55,18 @@ export const name = 'memsearch'
 
 /** Services this plugin needs before `apply()` runs. */
 export const inject = ['agents', 'skills', 'sessionPersistence']
+
+/**
+ * Runtime config for the DSH plugin row. `hideSkillDock` is volatile so the
+ * DSH web Settings page can toggle it without remounting the plugin; the
+ * browser half reads and writes it through `configForms.get('memsearch')`.
+ * Other row options stay untyped here so their existing behaviour is unchanged.
+ */
+export const Config = Schema.object({
+  hideSkillDock: Schema.boolean().default(false).volatile().description(
+    'Hide the MemSearch skill-candidate dock above the composer in the DSH web UI.',
+  ),
+})
 
 const DEFAULT_AGENT_NAME = 'DeepSeek Harness'
 const RECALL_HINT = '[memsearch] Recall available if needed. Use the memory-recall skill when the question could benefit from past sessions, decisions, or work in this project.'
@@ -1218,6 +1231,17 @@ export function apply(ctx, config = {}) {
   if (process.env.MEMSEARCH_DSH_SUMMARIZE === '1') {
     ctx.logger?.debug?.('[memsearch] summarize sub-agent: plugin inert')
     return
+  }
+
+  // The browser half ships its own MemSearch settings page. Tell Settings
+  // not to add a second generic form for this row (Settings is optional).
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['settings'], (child) => {
+      child.effect(
+        () => child.settings.configure({ auto: false }, ctx.fiber),
+        'memsearch: settings presentation',
+      )
+    })
   }
 
   const opts = {
