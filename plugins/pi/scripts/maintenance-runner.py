@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_NATIVE_MODELS = {
@@ -194,11 +196,190 @@ class MemSearchPythonError(RuntimeError):
         super().__init__(
             "MemSearch is unavailable in the helper's Python environment. "
             "Set MEMSEARCH_PYTHON to the Python executable in the environment containing MemSearch, "
-            "or install uv to enable the automatic fallback."
+            "or install uv to enable the automatic fallback "
+            "(set MEMSEARCH_MAINTENANCE_UV_FALLBACK=0 to disable the unpinned uv bootstrap)."
         )
 
 
-def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
+_MAINTENANCE_TASK_SECTIONS = ("project_review", "user_profile", "memory_to_skill")
+_UV_FALLBACK_DISABLED_VALUES = {"0", "false", "off"}
+
+
+def _read_toml_config(path: Path) -> dict | None:
+    """Best-effort TOML read for the due pre-check; ``None`` means "unknown"."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        try:
+            import tomli as tomllib  # type: ignore[no-redef]
+        except ModuleNotFoundError:
+            return None
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _merge_task_table(table: dict, override: object) -> dict:
+    """Merge one task table over another, the way config.deep_merge does."""
+    if not isinstance(override, dict):
+        return table
+    merged = dict(table)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_task_table(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _maintenance_task_table(platform: str, section: str, *sources: dict | None) -> dict:
+    """Collect one maintenance task's TOML table from config sources."""
+    table: dict = {}
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        plugins = source.get("plugins")
+        platform_data = plugins.get(platform) if isinstance(plugins, dict) else None
+        if isinstance(platform_data, dict):
+            table = _merge_task_table(table, platform_data.get(section))
+    return table
+
+
+def _precheck_input_digest(input_dir: Path) -> str:
+    """Mirror ``memsearch.maintenance._input_digest`` exactly."""
+    digest = hashlib.sha256()
+    if not input_dir.is_dir():
+        return "sha256:empty"
+    for path in sorted(input_dir.rglob("*.md")):
+        if not path.is_file():
+            continue
+        relative = str(path.relative_to(input_dir))
+        digest.update(relative.encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return f"sha256:{digest.hexdigest()}"
+
+
+def _precheck_task_due(state_entry: dict, digest: str, min_interval_hours: int) -> bool:
+    """Mirror ``memsearch.maintenance._is_due`` (without the force shortcut)."""
+    if state_entry.get("last_input_digest") == digest:
+        return False  # inputs unchanged since the last run — never due
+    last_success = state_entry.get("last_success_at")
+    if not last_success:
+        return True
+    try:
+        last_run = datetime.fromisoformat(str(last_success).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    try:
+        age_hours = (datetime.now(timezone.utc) - last_run).total_seconds() / 3600
+    except TypeError:
+        return True  # naive timestamp — the real _is_due would raise; stay conservative
+    return age_hours >= max(0, min_interval_hours)
+
+
+def _precheck_mem_root(memsearch_dir, project_dir: Path) -> Path:
+    """Mirror ``run_due_tasks``' memsearch-directory resolution."""
+    raw = memsearch_dir or os.environ.get("MEMSEARCH_DIR", project_dir / ".memsearch")
+    mem_root = Path(raw).expanduser()
+    if not mem_root.is_absolute():
+        mem_root = project_dir / mem_root
+    return mem_root.resolve()
+
+
+def _precheck_input_dir(raw_path: object, project_dir: Path, mem_root: Path) -> Path | None:
+    """Mirror ``memsearch.maintenance._resolve_task_path`` after env-ref resolution.
+
+    ``resolve_config`` resolves ``env:VAR`` strings in every config value
+    before the runner sees them, so the pre-check resolves them here too.
+    Returns None when the raw value is ambiguous — a non-string shape, or an
+    ``env:VAR`` reference whose variable is unset — and the caller must keep
+    the fallback available.
+    """
+    if raw_path is None or not raw_path:
+        # Mirrors the real runner's ``input_dir or str(mem_root / "memory")``.
+        raw_path = str(mem_root / "memory")
+    if not isinstance(raw_path, str):
+        return None
+    if raw_path.startswith("env:"):
+        resolved = os.environ.get(raw_path[len("env:") :])
+        if resolved is None:
+            return None
+        raw_path = resolved
+    if not raw_path or raw_path == ".memsearch/memory":
+        # ``resolve_env_ref`` may return an empty string; the real chain's
+        # ``input_dir or str(mem_root / "memory")`` then uses the default.
+        return (mem_root / "memory").resolve()
+    path = Path(raw_path).expanduser()
+    if not path.is_absolute():
+        path = project_dir / path
+    return path.resolve()
+
+
+def _maintenance_maybe_due(platform: str, project_dir: Path, memsearch_dir, force: bool) -> bool:
+    """Conservative stdlib-only check for "might a maintenance task be due?".
+
+    Mirrors the due-state logic of ``memsearch.maintenance`` without importing
+    the package, so the interpreter fallback chain — in particular the unpinned
+    ``uv run --with memsearch[onnx]`` bootstrap — is only entered when a task
+    can actually be due. Any ambiguity (missing tomllib, unreadable config,
+    unusual value shapes) returns True, which keeps the fallback available.
+    """
+    if force:
+        return True
+    global_cfg = _read_toml_config(Path("~/.memsearch/config.toml").expanduser())
+    # The real chain reads the project file from project_dir (main() chdirs
+    # there before resolve_config()) and _filter_project_config drops every
+    # [plugins.*] table from the project layer, so plugin task tables come
+    # from the global config only. The project file is read here only to
+    # detect unreadable/ambiguous TOML, never for task values.
+    project_cfg = _read_toml_config(project_dir / ".memsearch.toml")
+    if global_cfg is None or project_cfg is None:
+        return True
+    mem_root = _precheck_mem_root(memsearch_dir, project_dir)
+    try:
+        state = json.loads((mem_root / ".maintenance-state.json").read_text(encoding="utf-8"))
+    except Exception:
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    for section in _MAINTENANCE_TASK_SECTIONS:
+        table = _maintenance_task_table(platform, section, global_cfg)
+        enabled = table.get("enabled", False)
+        if enabled is False:
+            continue  # default or explicitly disabled — cannot be due
+        if enabled is not True:
+            return True  # unusual value (e.g. an env reference) — let the real runner decide
+        min_interval_hours = table.get("min_interval_hours", 24)
+        if type(min_interval_hours) is not int or min_interval_hours < 0:
+            return True
+        input_dir = _precheck_input_dir(table.get("input_dir"), project_dir, mem_root)
+        if input_dir is None:
+            return True  # ambiguous shape — let the real runner decide
+        try:
+            digest = _precheck_input_digest(input_dir)
+        except OSError:
+            return True
+        entry = state.get(f"{platform}.{section}", {})
+        if not isinstance(entry, dict) or _precheck_task_due(entry, digest, min_interval_hours):
+            return True
+    return False
+
+
+def ensure_memsearch_importable(
+    entrypoint: Path | None = None,
+    *,
+    platform: str = "",
+    project_dir: Path | None = None,
+    memsearch_dir: Path | None = None,
+    force: bool = False,
+) -> None:
     entrypoint = entrypoint or Path(__file__).resolve()
     user_paths = [
         str(Path.home() / ".local" / "bin"),
@@ -225,6 +406,12 @@ def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
         return
     except ModuleNotFoundError:
         pass
+
+    if platform and not _maintenance_maybe_due(
+        platform, (project_dir or Path.cwd()).expanduser().resolve(), memsearch_dir, force
+    ):
+        sys.stderr.write("MemSearch maintenance: no enabled task is due; skipping interpreter fallback.\n")
+        raise SystemExit(0)
 
     if os.environ.get("MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP") == "1":
         raise MemSearchPythonError
@@ -258,6 +445,10 @@ def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
                         words = words[1:]
                 if words and re.fullmatch(r"(?:python|pypy)(?:\d+(?:\.\d+)*)?(?:\.exe)?", Path(words[0]).name):
                     _reexec([*words, str(entrypoint), *sys.argv[1:]], env)
+
+    uv_fallback = os.environ.get("MEMSEARCH_MAINTENANCE_UV_FALLBACK", "").strip().lower()
+    if uv_fallback in _UV_FALLBACK_DISABLED_VALUES:
+        raise MemSearchPythonError
 
     uv = shutil.which("uv")
     if not uv:
@@ -464,6 +655,7 @@ def main() -> int:
     args = parser.parse_args()
 
     old_cwd = Path.cwd()
+    project_dir = Path(args.project_dir or old_cwd).expanduser().resolve()
     try:
         if args.platform == "antigravity":
             from bootstrap import bootstrap, require_core
@@ -471,10 +663,14 @@ def main() -> int:
             bootstrap(Path(__file__).resolve())
             require_core()
         else:
-            ensure_memsearch_importable()
+            ensure_memsearch_importable(
+                platform=args.platform,
+                project_dir=project_dir,
+                memsearch_dir=args.memsearch_dir,
+                force=args.force,
+            )
         from memsearch.config import resolve_config
 
-        project_dir = Path(args.project_dir or old_cwd).expanduser().resolve()
         os.chdir(project_dir)
         if args.platform == "antigravity":
             from runtime import collection, config, roots
