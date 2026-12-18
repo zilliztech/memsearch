@@ -177,3 +177,28 @@ def test_scan_skips_dangling_symlink(tmp_path: Path):
     results = scan_paths([tmp_path])
 
     assert [f.path.name for f in results] == ["keep.md"]
+
+
+def test_scan_keeps_target_when_symlink_disappears_after_resolution(tmp_path: Path, monkeypatch):
+    target = tmp_path.resolve() / "keep.md"
+    target.write_text("# Keep")
+    links = target.parent / "links"
+    links.mkdir()
+    alias = links / "alias.md"
+    try:
+        alias.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    resolve = Path.resolve
+
+    def resolve_then_unlink(path, *args, **kwargs):
+        resolved = resolve(path, *args, **kwargs)
+        if path == alias:
+            alias.unlink()
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", resolve_then_unlink)
+    results = scan_paths([links, target])
+
+    assert [f.path for f in results] == [target]

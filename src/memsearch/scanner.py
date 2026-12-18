@@ -81,12 +81,12 @@ def _maybe_add(
     real = str(fp.resolve())
     if real in seen:
         return
-    seen.add(real)
     try:
         stat = fp.stat()
     except FileNotFoundError:
         logger.warning("Skipping %s: file or symlink target does not exist", fp)
         return
+    seen.add(real)
     results.append(ScannedFile(path=fp, mtime=stat.st_mtime, size=stat.st_size))
 
 
