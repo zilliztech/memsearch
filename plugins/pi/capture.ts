@@ -417,7 +417,7 @@ export class CaptureCoordinator {
 
   private async captureLatest(ctx: ExtensionContext): Promise<void> {
     const config = await this.deps.config();
-    if (!config.captureEnabled) return;
+    if (!config.captureEnabled || !config.summarizeEnabled) return;
     const entries = ctx.sessionManager.getBranch();
     const { id, file } = this.sessionInfo(ctx, entries);
     const turn = extractTurn(entries, id, file, this.cursor(entries));
@@ -433,7 +433,7 @@ export class CaptureCoordinator {
   async recover(ctx: ExtensionContext): Promise<void> {
     try {
       const config = await this.deps.config();
-      if (!config.captureEnabled || config.recoverTurns <= 0) return;
+      if (!config.captureEnabled || !config.summarizeEnabled || config.recoverTurns <= 0) return;
       const entries = ctx.sessionManager.getBranch();
       const { id, file } = this.sessionInfo(ctx, entries);
       const completed: Turn[] = [];

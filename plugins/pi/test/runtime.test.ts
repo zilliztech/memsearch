@@ -29,7 +29,7 @@ test("the config parser accepts documented keys and coerces types", () => {
         context_injection: false,
         capture: { enabled: false, recover_turns: 7 },
         index: { debounce_ms: 900, min_interval_ms: 5000 },
-        summarize: { provider: "anthropic", model: "claude-haiku", max_input_chars: 4000 },
+        summarize: { enabled: false, provider: "anthropic", model: "claude-haiku", max_input_chars: 4000 },
       },
     },
   });
@@ -39,6 +39,7 @@ test("the config parser accepts documented keys and coerces types", () => {
   assert.equal(config.recoverTurns, 7);
   assert.equal(config.debounceMs, 900);
   assert.equal(config.minIntervalMs, 5000);
+  assert.equal(config.summarizeEnabled, false);
   assert.equal(config.summarizeProvider, "anthropic");
   assert.equal(config.summarizeModel, "claude-haiku");
   assert.equal(config.summarizeMaxInputChars, 4000);
@@ -50,6 +51,9 @@ test("TOML booleans and boolean-ish strings both parse", () => {
   assert.equal(parsePiConfig({ plugins: { pi: { context_injection: "YES" } } }).contextInjection, true);
   // Unparseable values keep the default instead of guessing.
   assert.equal(parsePiConfig({ plugins: { pi: { context_injection: 7 } } }).contextInjection, true);
+  assert.equal(parsePiConfig({ plugins: { pi: { summarize: { enabled: "false" } } } }).summarizeEnabled, false);
+  assert.equal(parsePiConfig({ plugins: { pi: { summarize: { enabled: "off" } } } }).summarizeEnabled, false);
+  assert.equal(parsePiConfig({ plugins: { pi: { summarize: { enabled: "YES" } } } }).summarizeEnabled, true);
   assert.equal(parsePiConfig({ plugins: { pi: { index: { debounce_ms: -5 } } } }).debounceMs, DEFAULT_PI_CONFIG.debounceMs);
 });
 

@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CaptureCoordinator,
   UNAVAILABLE_SUMMARY,
   anchorTurnId,
   appendTurn,
@@ -20,6 +21,7 @@ import {
   turnAnchor,
   type Turn,
 } from "../capture.ts";
+import { DEFAULT_PI_CONFIG, type PiConfig } from "../runtime.ts";
 
 const SESSION = "session-9f1c";
 const FILE = "/Users/x/.pi/agent/sessions/--repo--/2026-12-03T06-20-00_9f1c.jsonl";
@@ -215,4 +217,76 @@ test("date helpers are zero-padded and local", () => {
   const at = new Date(2026, 0, 5, 7, 8);
   assert.equal(dateKey(at), "2026-01-05");
   assert.equal(clockTime(at), "07:08");
+});
+
+function coordinatorFixture(config: PiConfig) {
+  const memoryDir = mkdtempSync(join(tmpdir(), "memsearch-coordinator-"));
+  const entries = [
+    userEntry("e1e2e3e4-0000-4000-8000-000000000001", "capture me"),
+    assistantEntry("e1e2e3e4-0000-4000-8000-000000000002", "captured"),
+  ];
+  const calls = { appendEntry: 0, index: 0 };
+  const ctx = {
+    sessionManager: {
+      getBranch: () => entries,
+      getSessionId: () => SESSION,
+      getSessionFile: () => FILE,
+    },
+    model: {},
+    modelRegistry: {
+      find: () => undefined,
+      getAll: () => [],
+      complete: async () => ({ content: [{ type: "text", text: "- captured turn" }] }),
+    },
+  } as never;
+  const deps = {
+    pi: { appendEntry: () => { calls.appendEntry += 1; } },
+    readCommand: () => undefined,
+    config: async () => config,
+    indexer: { request: () => { calls.index += 1; }, flush: async () => {} },
+    watcher: {},
+  } as never;
+  const scope = { root: memoryDir, collection: "ms_test", memoryDir };
+  const coordinator = new CaptureCoordinator(scope, deps);
+  const at = new Date("2026-12-03T06:20:00Z");
+  const cleanup = () => rmSync(memoryDir, { recursive: true, force: true });
+  return { memoryDir, ctx, calls, coordinator, at, cleanup };
+}
+
+test("captureLatest captures completed turns when summarization is enabled", async () => {
+  const fixture = coordinatorFixture({ ...DEFAULT_PI_CONFIG, summarizeEnabled: true });
+  try {
+    fixture.coordinator.request(fixture.ctx);
+    await fixture.coordinator.flush(fixture.ctx, 5_000);
+    assert.equal(fixture.calls.appendEntry, 1);
+    assert.equal(fixture.calls.index, 1);
+    assert.equal(existsSync(journalPath(fixture.memoryDir, fixture.at)), true);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("captureLatest skips capture when summarize.enabled is false", async () => {
+  const fixture = coordinatorFixture({ ...DEFAULT_PI_CONFIG, summarizeEnabled: false });
+  try {
+    fixture.coordinator.request(fixture.ctx);
+    await fixture.coordinator.flush(fixture.ctx, 5_000);
+    assert.equal(fixture.calls.appendEntry, 0);
+    assert.equal(fixture.calls.index, 0);
+    assert.equal(existsSync(journalPath(fixture.memoryDir, fixture.at)), false);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("recover skips capture when summarize.enabled is false", async () => {
+  const fixture = coordinatorFixture({ ...DEFAULT_PI_CONFIG, summarizeEnabled: false });
+  try {
+    await fixture.coordinator.recover(fixture.ctx);
+    assert.equal(fixture.calls.appendEntry, 0);
+    assert.equal(fixture.calls.index, 0);
+    assert.equal(existsSync(journalPath(fixture.memoryDir, fixture.at)), false);
+  } finally {
+    fixture.cleanup();
+  }
 });

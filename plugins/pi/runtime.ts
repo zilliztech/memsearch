@@ -223,6 +223,7 @@ export interface PiConfig {
   recoverTurns: number;
   debounceMs: number;
   minIntervalMs: number;
+  summarizeEnabled: boolean;
   summarizeProvider: string;
   summarizeModel: string;
   summarizePrompt: string;
@@ -236,6 +237,7 @@ export const DEFAULT_PI_CONFIG: PiConfig = {
   recoverTurns: 3,
   debounceMs: 500,
   minIntervalMs: 0,
+  summarizeEnabled: true,
   summarizeProvider: "native",
   summarizeModel: "",
   summarizePrompt: "",
@@ -281,6 +283,7 @@ export function parsePiConfig(config: unknown): PiConfig {
     recoverTurns: numberValue(capture.recover_turns, DEFAULT_PI_CONFIG.recoverTurns, 0),
     debounceMs: numberValue(index.debounce_ms, DEFAULT_PI_CONFIG.debounceMs, 0),
     minIntervalMs: numberValue(index.min_interval_ms, DEFAULT_PI_CONFIG.minIntervalMs, 0),
+    summarizeEnabled: booleanValue(summarize.enabled, DEFAULT_PI_CONFIG.summarizeEnabled),
     summarizeProvider: stringValue(summarize.provider, DEFAULT_PI_CONFIG.summarizeProvider),
     summarizeModel: stringValue(summarize.model, DEFAULT_PI_CONFIG.summarizeModel),
     summarizePrompt: stringValue(summarize.prompt, DEFAULT_PI_CONFIG.summarizePrompt),
