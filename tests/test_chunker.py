@@ -255,6 +255,32 @@ def test_long_cjk_text_splits_on_fullwidth_semicolon() -> None:
     assert all(chunk.content.endswith(semicolon) for chunk in chunks[:-1])
 
 
+def test_long_arabic_text_splits_on_arabic_punctuation() -> None:
+    """Arabic question mark (U+061F) and semicolon (U+061B) act as sentence boundaries."""
+    question = "\u0647\u0644 \u062a\u0639\u0645\u0644 \u0627\u0644\u062e\u062f\u0645\u0629 \u0628\u0634\u0643\u0644 \u0635\u062d\u064a\u062d\u061f"
+    clause = "\u0646\u0639\u0645 \u062a\u0639\u0645\u0644 \u062c\u064a\u062f\u0627\u061b"
+    text = f"{question} {clause} " * 6
+
+    chunks = chunk_markdown(text, source="ar.md", max_chunk_size=60)
+
+    assert len(chunks) > 1
+    assert all(len(chunk.content) <= 60 for chunk in chunks)
+    assert all(chunk.content.endswith(("\u061f", "\u061b")) for chunk in chunks[:-1])
+
+
+def test_long_urdu_and_hindi_text_splits_on_full_stop() -> None:
+    """Urdu full stop (U+06D4) and Devanagari danda (U+0964) act as sentence boundaries."""
+    for stop in ("\u06d4", "\u0964"):
+        sentence = f"\u0633\u0631\u0648\u0633 \u0679\u06be\u06cc\u06a9 \u06a9\u0627\u0645 \u06a9\u0631 \u0631\u06c1\u06cc \u06c1\u06d2{stop} "
+        text = sentence * 6
+
+        chunks = chunk_markdown(text, source="u.md", max_chunk_size=40)
+
+        assert len(chunks) > 1
+        assert all(len(chunk.content) <= 40 for chunk in chunks)
+        assert all(chunk.content.endswith(stop) for chunk in chunks[:-1])
+
+
 def test_split_section_drops_comment_only_part():
     # A comment-only paragraph that lands in its own split part is empty once
     # comments are stripped for embedding, and embedding APIs reject "".
