@@ -3050,3 +3050,82 @@ def test_drive_path_classification(tmp_path: Path, common_sh: str, project_dir_v
     )
     expected = drive_path if shell_os == "msys" else str(tmp_path / drive_path)
     assert result.stdout == f"{expected}/.memsearch/memory"
+
+
+@pytest.mark.parametrize("common_sh", COMMON_SHS, ids=PLUGIN_IDS)
+def test_orphan_sweep_falls_back_to_ps_when_pgrep_missing(tmp_path: Path, common_sh: str) -> None:
+    """Regression test for #658: sweep orphans via ps -ef when pgrep is absent."""
+    home = tmp_path / "home"
+    home.mkdir()
+    memsearch_dir = tmp_path / ".memsearch"
+    memsearch_dir.mkdir()
+    ps_output = tmp_path / "ps.txt"
+    watch_kills = tmp_path / "watch_kills.log"
+    index_kills = tmp_path / "index_kills.log"
+
+    ps_output.write_text(
+        "\n".join(
+            [
+                "     UID     PID    PPID  TTY        STIME COMMAND",
+                r"   user     1111       1 cons0    10:00:00 C:\Scripts\memsearch.exe watch E:\repo\.memsearch\memory --collection ms_a",
+                r"   user     2222       1 cons0    10:00:01 C:\Scripts\memsearch.exe watch E:/other/.memsearch/memory --collection ms_b",
+                r"   user     3333       1 cons0    10:00:02 C:\Scripts\memsearch.exe index E:/repo/.memsearch/memory",
+                r"   user     4444       1 cons0    10:00:03 C:\Scripts\other.exe watch E:/repo/.memsearch/memory",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    script = r"""
+set -euo pipefail
+source "$1" < /dev/null
+command() {
+  if [ "${1:-}" = "-v" ] && [ "${2:-}" = "pgrep" ]; then
+    return 1
+  fi
+  builtin command "$@"
+}
+ps() {
+  cat "$TEST_PS_OUTPUT"
+}
+kill() {
+  printf '%s\n' "$*" >> "$TEST_KILL_LOG"
+}
+
+MEMORY_DIR="E:/repo/.memsearch/memory"
+TEST_KILL_LOG="$TEST_WATCH_KILLS"
+stop_watch
+
+MEMORY_DIR='E:\repo\.memsearch\memory'
+TEST_KILL_LOG="$TEST_INDEX_KILLS"
+kill_orphaned_index
+"""
+
+    env = dict(os.environ)
+    env.pop("MEMSEARCH_NO_WATCH", None)
+    env.update(
+        {
+            "HOME": str(home),
+            "CLAUDE_PROJECT_DIR": str(tmp_path),
+            "MEMSEARCH_PROJECT_DIR": str(tmp_path),
+            "MEMSEARCH_DIR": str(memsearch_dir),
+            "TEST_PS_OUTPUT": str(ps_output),
+            "TEST_WATCH_KILLS": str(watch_kills),
+            "TEST_INDEX_KILLS": str(index_kills),
+        }
+    )
+
+    bash_exe = shutil.which("bash") or "bash"
+    subprocess.run(
+        [bash_exe, "-c", script, "bash", str(Path(common_sh).resolve())],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+
+    assert watch_kills.read_text(encoding="utf-8").splitlines() == ["1111"]
+    assert index_kills.read_text(encoding="utf-8").splitlines() == ["3333"]
