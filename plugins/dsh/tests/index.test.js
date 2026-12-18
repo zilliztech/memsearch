@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 
-import { detectDshCmd, summarizeTurn, apply, resolveSummarizeMode, renderTurn, captureExists, writeCapture, memsearchDirFor, listSkillCandidates, resolveSkillInstallTarget, sanitizeSurrogates, registerSkillReviewRoutes } from '../index.js'
+import { detectDshCmd, summarizeTurn, apply, resolveSummarizeMode, renderTurn, captureExists, writeCapture, memsearchDirFor, listSkillCandidates, resolveSkillInstallTarget, sanitizeSurrogates, registerSkillReviewRoutes, backupMemoryFile } from '../index.js'
 
 async function withInjectionFixture(searchResults, assertion, oldCore = false, searchError = '', configs = {}, scenario = {}) {
   const root = fs.mkdtempSync(`${os.tmpdir()}/memsearch-inject-`)
@@ -1115,6 +1116,27 @@ test('apply: registers a session/disposed maintenance listener', () => {
   assert.ok(typeof listeners['session/disposed'] === 'function', 'session/disposed listener registered')
 })
 
+test('apply: skill-review retry timer is released through a fiber effect', () => {
+  // The retry interval arms while the web server service is still absent; a
+  // disposed plugin fiber must clear it instead of retrying in the
+  // background (HMR re-composition would otherwise leave the old fiber
+  // retrying and logging forever).
+  const effects = []
+  const ctx = {
+    logger: { warn: () => {}, debug: () => {} },
+    skills: { register: () => {}, registerProvider: () => {} },
+    on: () => {},
+    get: () => undefined, // webServer never appears — the retry interval arms
+    effect: (callback, label) => {
+      effects.push({ label, disposer: callback() })
+    },
+  }
+  apply(ctx, {})
+  const cleanup = effects.find((e) => e.label === 'memsearch: skill-review registration retry timer')
+  assert.ok(cleanup, 'the retry timer registered a fiber-effect cleanup')
+  assert.doesNotThrow(() => cleanup.disposer(), 'the cleanup disposer is safe to call')
+})
+
 test('runMaintenance: is exported and tolerant of a missing project dir', async () => {
   // runMaintenance is fire-and-forget: it must not throw for a project whose
   // .memsearch dir does not exist (the runner checks due-state internally).
@@ -1727,6 +1749,70 @@ test('registerSkillReviewRoutes: memory-save writes, backs up, and re-indexes', 
     assert.equal(badName.status, 400)
     const badBody = await save({ sessionId: 's', file: '2026-01-02.md', content: 42 })
     assert.equal(badBody.status, 400)
+  })
+})
+
+test('registerSkillReviewRoutes: same-second mutations keep one backup per change', async () => {
+  await withMemoryDir(async (tmp) => {
+    fs.mkdirSync(`${tmp}/memory`, { recursive: true })
+    const journal = `${tmp}/memory/2026-01-02.md`
+    fs.writeFileSync(journal, 'first body')
+    const first = backupMemoryFile(tmp, '2026-01-02.md')
+    fs.writeFileSync(journal, 'second body')
+    const second = backupMemoryFile(tmp, '2026-01-02.md')
+    assert.notEqual(first, second, 'same-second backups do not share a name')
+    assert.equal(fs.readFileSync(first, 'utf-8'), 'first body')
+    assert.equal(fs.readFileSync(second, 'utf-8'), 'second body')
+
+    // Both backups parse in the listing (the millisecond suffix stays
+    // compatible with the backup name format) with identical savedAt.
+    const routes = memoryRoutes(memoryRouteCtx())
+    const list = mkSink()
+    await routes['/memsearch-dsh/memory-backups'].handler(
+      { method: 'GET', url: '/memsearch-dsh/memory-backups?sessionId=s' }, list)
+    assert.equal(list.status, 200)
+    assert.equal(list.body.backups.length, 2)
+    assert.ok(list.body.backups.every((b) => b.savedAt === list.body.backups[0].savedAt),
+      'both backups carry the same second')
+
+    // Restore accepts the suffixed backup name.
+    fs.writeFileSync(journal, 'current body')
+    const req = Object.assign(new (await import('node:events')).EventEmitter(), { method: 'POST' })
+    const res = mkSink()
+    const done = routes['/memsearch-dsh/memory-restore'].handler(req, res)
+    await new Promise((resolve) => setImmediate(() => {
+      req.emit('data', JSON.stringify({ sessionId: 's', backup: path.basename(second) }))
+      req.emit('end')
+      done.then(resolve)
+    }))
+    assert.equal(res.status, 200)
+    assert.equal(fs.readFileSync(journal, 'utf-8'), 'second body')
+  })
+})
+
+test('registerSkillReviewRoutes: backup names stay unique even under millisecond collisions', async () => {
+  await withMemoryDir(async (tmp) => {
+    fs.mkdirSync(`${tmp}/memory`, { recursive: true })
+    const journal = `${tmp}/memory/2026-01-02.md`
+    fs.writeFileSync(journal, 'body')
+    // Occupy the plain name and every millisecond variant of the current
+    // second, so the next backup can only land on the counter suffix —
+    // deterministically exercising the deepest collision branch.
+    const backupsDir = `${tmp}/memory-backups`
+    fs.mkdirSync(backupsDir, { recursive: true })
+    const now = new Date()
+    const pad2 = (n) => String(n).padStart(2, '0')
+    const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
+    fs.writeFileSync(path.join(backupsDir, `2026-01-02.md.${stamp}.bak`), 'plain')
+    for (let ms = 0; ms < 1000; ms++) {
+      fs.writeFileSync(path.join(backupsDir, `2026-01-02.md.${stamp}-${String(ms).padStart(3, '0')}.bak`), 'taken')
+    }
+    const first = backupMemoryFile(tmp, '2026-01-02.md')
+    const second = backupMemoryFile(tmp, '2026-01-02.md')
+    assert.match(path.basename(first), /-001\.bak$/, 'counter suffix disambiguates')
+    assert.match(path.basename(second), /-002\.bak$/, 'each call gets its own counter')
+    assert.equal(fs.readFileSync(first, 'utf-8'), 'body')
+    assert.equal(fs.readFileSync(second, 'utf-8'), 'body')
   })
 })
 

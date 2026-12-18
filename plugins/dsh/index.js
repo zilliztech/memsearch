@@ -528,8 +528,13 @@ const MEMORY_BACKUPS_MAX = 200
 /** Upper bound for memory-search results. */
 const MEMORY_SEARCH_MAX_HITS = 100
 
-/** A memory backup file name: `<YYYY-MM-DD.md>.<YYYYMMDD-HHmmss>.bak`. */
-const MEMORY_BACKUP_RE = /^(\d{4}-\d{2}-\d{2}\.md)\.(\d{8}-\d{6})\.bak$/
+/**
+ * A memory backup file name: `<YYYY-MM-DD.md>.<YYYYMMDD-HHmmss>.bak`, with an
+ * optional `-<mmm>[-<nnn>]` suffix when several backups land in one second
+ * (milliseconds, then a zero-padded counter) so same-second mutations never
+ * overwrite each other.
+ */
+const MEMORY_BACKUP_RE = /^(\d{4}-\d{2}-\d{2}\.md)\.(\d{8}-\d{6})(?:-\d{3}(?:-\d{3})?)?\.bak$/
 
 /** `### HH:MM` heading that opens one journal entry. */
 const JOURNAL_ENTRY_HEAD_RE = /^### (\d{2}:\d{2})\s*$/
@@ -548,13 +553,32 @@ function backupStamp() {
  * Copy one memory journal file into `.memsearch/memory-backups/` before a
  * mutating request touches it. Returns the backup path, or null when the
  * source does not exist yet (nothing to protect).
+ *
+ * The stamp is second-granular, but `copyFileSync` overwrites same-named
+ * targets — two mutations within the same second would silently destroy the
+ * first backup. When the plain name is taken, disambiguate with milliseconds,
+ * then a zero-padded counter, so every backup keeps its own content. The
+ * function body is synchronous (no await between the existence check and the
+ * copy), so concurrent requests still resolve names atomically.
  */
 function backupMemoryFile(memsearchDir, file) {
   const source = join(memsearchDir, 'memory', file)
   if (!existsSync(source)) return null
   const backupsDir = join(memsearchDir, 'memory-backups')
   mkdirSync(backupsDir, { recursive: true })
-  const target = join(backupsDir, `${file}.${backupStamp()}.bak`)
+  const stamp = backupStamp()
+  let name = `${file}.${stamp}.bak`
+  if (existsSync(join(backupsDir, name))) {
+    const pad3 = (n) => String(n).padStart(3, '0')
+    const ms = pad3(new Date().getMilliseconds())
+    name = `${file}.${stamp}-${ms}.bak`
+    let counter = 0
+    while (existsSync(join(backupsDir, name))) {
+      counter += 1
+      name = `${file}.${stamp}-${ms}-${pad3(counter)}.bak`
+    }
+  }
+  const target = join(backupsDir, name)
   copyFileSync(source, target)
   return target
 }
@@ -605,6 +629,124 @@ function parseJournalEntries(name, content) {
 }
 
 /**
+ * Timeout guard that always clears its timer: when `promise` settles first
+ * the timer is cleared (the old `Promise.race` leaked a live 10s timer on
+ * every success), and on timeout the rejection clears it too.
+ */
+function raceWithTimeout(promise, timeoutMs, message) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+    timer.unref?.()
+    Promise.resolve(promise).then(
+      (value) => { clearTimeout(timer); resolve(value) },
+      (error) => { clearTimeout(timer); reject(error) },
+    )
+  })
+}
+
+/**
+ * Build the per-request authentication gate shared by every
+ * `/memsearch-dsh/*` route.
+ *
+ * DSH 0.2.2-rc.2 / 0.3 removed `Connection.requestRejection` (and
+ * `ConnectionAdmission` / `BrowserAuth`) in favour of
+ * `Connection.admit(request)` returning a `PeerAdmission` — `{ peer }` to
+ * admit, `{ rejection: <status> }` to deny. `admit()` reads the host's
+ * `connection.authentication` registry, so the call must run inside a scope
+ * that declares both services — the same shape dshmarket uses.
+ *
+ * The scope is opened ONCE here, for the whole plugin lifetime: the child
+ * fiber `ctx.inject(['connection', 'connection.authentication'], ...)` waits
+ * until the host provides both services, then the callback captures the
+ * scoped connection's `admit` for every later request. Cordis semantics
+ * matter here: the callback runs asynchronously once the dependencies
+ * resolve, its return value is treated as an effect (a plain object throws
+ * `TypeError: Invalid effect` — it must never carry the admission answer)
+ * and awaiting the inject call yields the child Fiber, not a result. The
+ * child fiber belongs to this plugin, so the host disposes it together with
+ * the plugin — one fiber per plugin lifetime, never one per request.
+ *
+ * Per request, `authenticate` feature-detects the connection service and
+ * calls the captured `admit({ method, headers, socket, url })`, awaiting the
+ * real returned object before judging it: a numeric `answer.rejection` in
+ * the 4xx/5xx range is honored as the denial status (anything else numeric,
+ * or an object with neither `peer` nor `rejection`, denies 403); admit
+ * throwing, the scope never resolving, or a scope wait longer than
+ * `timeoutMs` fails closed with 503. The legacy
+ * `requestRejection({ headers })` path stays for older hosts.
+ *
+ * @param ctx - the plugin's Cordis context.
+ * @param timeoutMs - fail-closed budget for scope readiness and one admit
+ *   call (tests pass a small value; production keeps the 10s default).
+ * @returns `{ authenticate }` — an async request verdict:
+ *   `undefined` to allow, or the HTTP status to deny with.
+ */
+function createAdmitGate(ctx, timeoutMs = AUTH_INJECT_TIMEOUT_MS) {
+  let admit = null // captured scoped connection.admit; null until the scope fires
+  let injectable = typeof ctx.inject === 'function' // scope can still arrive?
+  let ready
+  const scopeReady = new Promise((resolve) => { ready = resolve })
+  if (injectable) {
+    try {
+      ctx.inject(['connection', 'connection.authentication'], (scopedCtx) => {
+        const connection = scopedCtx.connection
+        admit = (facts) => connection.admit(facts)
+        ready()
+      })
+    } catch {
+      injectable = false // fiber already disposed — the scope can never fire
+    }
+  }
+  const authenticate = async (req) => {
+    let connection
+    try {
+      connection = ctx.get('connection')
+    } catch {
+      return 503
+    }
+    if (connection === undefined) return 503
+    if (typeof connection.admit === 'function') {
+      if (!injectable && admit === null) return 503
+      try {
+        if (admit === null) {
+          await raceWithTimeout(scopeReady, timeoutMs, 'authentication scope timed out')
+        }
+        const facts = {
+          method: req.method,
+          headers: req.headers,
+          socket: req.socket,
+          url: req.url,
+        }
+        // admit() is synchronous in today's hosts; the promise wrapper keeps
+        // the gate honest if a host ever returns a pending answer.
+        const answer = await raceWithTimeout(
+          Promise.resolve().then(() => admit(facts)),
+          timeoutMs,
+          'authentication timed out',
+        )
+        if (answer === undefined || answer === null) return 403
+        if (typeof answer.rejection === 'number') {
+          return Number.isInteger(answer.rejection) && answer.rejection >= 400 && answer.rejection <= 599
+            ? answer.rejection
+            : 403
+        }
+        if ('peer' in answer) return undefined
+        return 403 // unusable object — deny rather than guess
+      } catch {
+        return 503
+      }
+    }
+    if (typeof connection.requestRejection !== 'function') return 503
+    try {
+      return connection.requestRejection({ headers: req.headers })
+    } catch {
+      return 503
+    }
+  }
+  return { authenticate }
+}
+
+/**
  * Register the browser-facing skill-review JSON routes on the web server.
  *
  * The memsearch plugin mounts early (base bundle layer), before the DSH web
@@ -624,10 +766,14 @@ function parseJournalEntries(name, content) {
  * @param hooks - optional; `hooks.indexProject(projectDir)` re-runs
  *   `memsearch index` for a project after a mutating memory request. When
  *   omitted (tests, external callers) mutations still succeed, just without
- *   the vector-index refresh.
+ *   the vector-index refresh. `hooks.admitGate` supplies a gate built by
+ *   `createAdmitGate` (the plugin passes its once-per-lifetime gate here);
+ *   without it a gate is built against `ctx`, honoring
+ *   `hooks.authTimeoutMs` for the fail-closed budget.
  */
 function registerSkillReviewRoutes(ctx, webServer, memsearchCmd, hooks = {}) {
   const indexProject = typeof hooks.indexProject === 'function' ? hooks.indexProject : () => {}
+  const gate = hooks.admitGate || createAdmitGate(ctx, hooks.authTimeoutMs)
   const readJsonBody = (req) => new Promise((resolve) => {
     let body = ''
     req.on('data', (chunk) => { body += chunk })
@@ -644,66 +790,10 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd, hooks = {}) {
   /**
    * Reuse the host's connection authentication for every request.
    *
-   * DSH 0.2.2-rc.2 / 0.3 removed `Connection.requestRejection` (and
-   * `ConnectionAdmission` / `BrowserAuth`) in favour of
-   * `Connection.admit(request)` returning a `PeerAdmission` — `{ peer }` to
-   * admit, `{ rejection: <status> }` to deny. `admit()` reads
-   * `connection.authentication` internally, so Cordis requires the call to
-   * run inside a scope that declares it — `ctx.inject(['connection',
-   * 'connection.authentication'], ...)` — the same shape dshmarket uses.
-   * The legacy `requestRejection({ headers })` path stays for older hosts.
-   * Any failure fails closed (503); an `admit` answer without a numeric
-   * `rejection` but unusable otherwise (`undefined`) denies 403.
+   * Created once per plugin fiber (`createAdmitGate` below, normally passed
+   * in via `hooks.admitGate`); each request asks it for a verdict.
    */
-  const authenticate = async (req) => {
-    let connection
-    try {
-      // The connection service mounts after this plugin. Resolve it for each
-      // request and reuse DSH's authentication and Host/Origin policy.
-      connection = ctx.get('connection')
-    } catch {
-      return 503
-    }
-    if (connection === undefined) return 503
-    if (typeof connection.admit === 'function') {
-      if (typeof ctx.inject !== 'function') return 503
-      try {
-        const answer = await Promise.race([
-          Promise.resolve(ctx.inject(
-            ['connection', 'connection.authentication'],
-            ({ connection: conn }) => conn.admit({
-              method: req.method,
-              headers: req.headers,
-              socket: req.socket,
-              url: req.url,
-            }),
-          )),
-          new Promise((_, reject) => {
-            const timer = setTimeout(
-              () => reject(new Error('authentication scope timed out')),
-              AUTH_INJECT_TIMEOUT_MS,
-            )
-            timer.unref?.()
-          }),
-        ])
-        if (answer === undefined || answer === null) return 403
-        if (typeof answer.rejection === 'number') {
-          return Number.isInteger(answer.rejection) && answer.rejection >= 400 && answer.rejection <= 599
-            ? answer.rejection
-            : 403
-        }
-        return undefined
-      } catch {
-        return 503
-      }
-    }
-    if (typeof connection.requestRejection !== 'function') return 503
-    try {
-      return connection.requestRejection({ headers: req.headers })
-    } catch {
-      return 503
-    }
-  }
+  const authenticate = gate.authenticate
 
   const disposers = []
   const rollbackPartial = () => {
@@ -1871,6 +1961,14 @@ export function apply(ctx, config = {}) {
   // only on success: a failed attempt is retried with backoff instead of
   // being given up, and routes register through ctx.effect so a re-composed
   // fiber never collides with its predecessor's routes.
+  //
+  // The authentication gate is built once here — one inject scope fiber for
+  // the plugin's whole lifetime, reused by every request — so a registration
+  // retry never spawns a second scope. The retry interval is registered as a
+  // fiber effect: when the plugin is disposed before registration succeeds
+  // (HMR re-composition, profile switch), the old fiber's backoff timer is
+  // cleared instead of retrying and logging forever.
+  const admitGate = createAdmitGate(ctx)
   let skillReviewTimer = null
   let skillReviewDelay = 1000
   let skillReviewRegistered = false
@@ -1880,7 +1978,7 @@ export function apply(ctx, config = {}) {
     const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
     if (webServer === undefined) return // not available yet; retry later
     try {
-      registerSkillReviewRoutes(ctx, webServer, memsearchCmd, { indexProject: indexProjectDir })
+      registerSkillReviewRoutes(ctx, webServer, memsearchCmd, { indexProject: indexProjectDir, admitGate })
       skillReviewRegistered = true
       if (skillReviewTimer !== null) {
         clearInterval(skillReviewTimer)
@@ -1902,6 +2000,16 @@ export function apply(ctx, config = {}) {
     skillReviewTimer = setInterval(tryRegisterSkillReview, skillReviewDelay)
     skillReviewTimer.unref?.()
   }
+  try {
+    // Release the retry timer with the fiber; a disposed plugin must not
+    // keep retrying route registration in the background.
+    ctx.effect(() => () => {
+      if (skillReviewTimer !== null) {
+        clearInterval(skillReviewTimer)
+        skillReviewTimer = null
+      }
+    }, 'memsearch: skill-review registration retry timer')
+  } catch { /* fiber already disposed — nothing left to clean up */ }
 
   // Warm the index for this project once at startup (fire-and-forget).
   const bootMemoryDir = memoryDirFor(bootProjectDir)
@@ -1961,6 +2069,12 @@ export { parseJournalEntries }
 
 /** Register the skill-review JSON routes on a web server service. */
 export { registerSkillReviewRoutes }
+
+/** Build the per-request connection-authentication gate (one inject scope). */
+export { createAdmitGate }
+
+/** Copy one journal into memory-backups before a mutation (unique per change). */
+export { backupMemoryFile }
 
 /** Resolve the distilled-skill install target (paths config, else ~/.agents/skills). */
 export { resolveSkillInstallTarget }

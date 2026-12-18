@@ -446,6 +446,10 @@ window.__ModuleLoader__.load({
       // Monotonic request id: a slow response for an older click must never
       // overwrite the preview of a newer click (race guard).
       var reqSeq = useRef(0)
+      // Monotonic request id for the entries strip (same race guard): a slow
+      // response for an older open must never overwrite a newer file's or a
+      // post-save reload's entries.
+      var entrySeq = useRef(0)
       var fetchPreview = function (rel) {
         var seq = ++reqSeq.current
         setPreview({ text: null })
@@ -477,10 +481,17 @@ window.__ModuleLoader__.load({
       }
       var loadEntries = function (file) {
         if (!isJournalFile(file)) { setEntries(null); return }
+        var seq = ++entrySeq.current
         fetch('/memsearch-dsh/memories?sessionId=' + encodeURIComponent(sessionId) + '&file=' + encodeURIComponent(file))
           .then(function (res) { return res.json() })
-          .then(function (data) { setEntries(Array.isArray(data.entries) ? data.entries : []) })
-          .catch(function () { setEntries([]) })
+          .then(function (data) {
+            if (seq !== entrySeq.current) return // stale response — a newer load won
+            setEntries(Array.isArray(data.entries) ? data.entries : [])
+          })
+          .catch(function () {
+            if (seq !== entrySeq.current) return
+            setEntries([])
+          })
       }
       var toggleEntries = function () {
         var next = !showEntries[0]
@@ -501,6 +512,10 @@ window.__ModuleLoader__.load({
             onToast({ kind: 'ok', text: 'Saved ' + sel[0].rel + (backupName ? ' — previous version backed up to ' + backupName : '') })
             onChanged()
             fetchPreview(sel[0].rel)
+            // Drop the entries cache: the journal just changed on disk, and
+            // the strip is closed while editing, so the next expansion must
+            // refetch instead of resurfacing pre-edit entries.
+            setEntries(null)
             if (showEntries[0]) loadEntries(sel[0].rel)
           })
           .catch(function (err) { fail(err, 'save failed') })
@@ -587,7 +602,7 @@ window.__ModuleLoader__.load({
             editing[0]
               ? h('span', { style: { color: 'var(--msr-text-2)', fontSize: 11 } }, 'Editing ' + selFile + ' — saving backs up the previous version first')
               : [
-                  h('button', { className: 'msr-btn', key: 'edit', onClick: function () { setDraft(preview[0] && preview[0].text !== null ? preview[0].text : ''); setShowEntries(false); setEditing(true) } }, 'Edit'),
+                  h('button', { className: 'msr-btn', key: 'edit', onClick: function () { setDraft(preview[0] && preview[0].text !== null ? preview[0].text : ''); setShowEntries(false); setEntries(null); setEditing(true) } }, 'Edit'),
                   h('button', {
                     className: 'msr-btn ghost danger', key: 'del',
                     onClick: function () { if (confirm[0] && confirm[0].type === 'file') { deleteFile() } else { setConfirm({ type: 'file' }) } },

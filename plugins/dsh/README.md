@@ -282,8 +282,9 @@ through the DSH logger.
   (`memory/YYYY-MM-DD.md`), searches entry text, edits and saves journals,
   deletes single entries or whole files, and lists/restores backups. Every
   mutation first copies the target file into `.memsearch/memory-backups/`
-  (`<name>.<YYYYMMDD-HHmmss>.bak`) and then re-runs `memsearch index` for the
-  project, so the vector index stays in sync. The dock capsule counts real
+  (`<name>.<YYYYMMDD-HHmmss>[-<mmm>[-<nnn>]].bak`) and then re-runs `memsearch index` for the
+  project, so the vector index stays in sync. Same-second mutations get a
+  millisecond (then counter) suffix, so every backup keeps its own content. The dock capsule counts real
   memory entries (pending skill candidates get a second dot when present).
   The backing JSON routes, all behind the same authentication gate:
   - `GET /memsearch-dsh/memories?sessionId=<id>` — journal summary
@@ -301,12 +302,15 @@ through the DSH logger.
     current file content is backed up before it is replaced.
 - **Authentication (DSH 0.2.2-rc.2+ / 0.3)** — every `/memsearch-dsh/*` route
   reuses the host's connection policy. When `Connection.admit` exists (DSH
-  0.3), the gate runs it inside a `ctx.inject(['connection',
-  'connection.authentication'], ...)` scope with `{ method, headers, socket,
-  url }` facts: a numeric `answer.rejection` is honored as the denial status,
-  an unusable answer denies 403, and any failure (or a scope that never
-  resolves within 10s) fails closed with 503. Older hosts keep the legacy
-  `requestRejection({ headers })` path.
+  0.3), the plugin opens one `ctx.inject(['connection',
+  'connection.authentication'], ...)` scope for its whole lifetime and each
+  request calls the scoped connection's `admit({ method, headers, socket,
+  url })`, awaiting the returned `PeerAdmission`: a numeric
+  `answer.rejection` is honored as the denial status, an unusable answer
+  denies 403, and any failure (or a scope that never resolves within 10s)
+  fails closed with 503. The scope fiber belongs to the plugin, so the host
+  disposes it on re-composition — one fiber per plugin lifetime, never per
+  request. Older hosts keep the legacy `requestRejection({ headers })` path.
 
 ## Uninstall
 
