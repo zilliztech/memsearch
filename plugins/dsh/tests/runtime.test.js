@@ -193,6 +193,8 @@ for (const platform of ['native', 'win32', 'linux', 'darwin']) {
       const req = Object.assign(new EventEmitter(), { method: 'POST' })
       const res = { writeHead() {}, end() {} }
       const done = routes['/memsearch-dsh/skill-review'].handler(req, res)
+      // The auth gate resolves in microtasks before the handler reads the body.
+      await new Promise((resolve) => setImmediate(resolve))
       req.emit('data', JSON.stringify({ sessionId: 's1', name: 'sample-skill', action: 'install' }))
       req.emit('end')
       await done

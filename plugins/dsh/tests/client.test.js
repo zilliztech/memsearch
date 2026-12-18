@@ -81,6 +81,7 @@ function createHarness() {
 
   return {
     Browser: browserElement.type,
+    dockRenderer,
     context,
     renderWith,
   }
@@ -177,4 +178,26 @@ test('an older file response cannot replace a newer preview after rerender', asy
 
   assert.equal(previewUpdates.at(-1).text, 'SECOND')
   assert.ok(!previewUpdates.some((update) => update.text === 'FIRST'))
+})
+
+test('the collapsed capsule shows the real memory entry count (and pending candidates)', () => {
+  const { dockRenderer, renderWith } = createHarness()
+  // Panel state order: candidates, collapsed, open, dismissed, toast, busy,
+  // tab, memories, query, hits, backupsOpen, backups.
+  const candidates = [{
+    name: 'sample-skill', status: 'candidate', description: '',
+    occurrences: 0, sources: [], installedPaths: [],
+  }]
+  renderWith([candidates, true, false, {}, null, null, 'memory', { files: [{ name: 'a' }], totalEntries: 5 }])
+  const panelElement = dockRenderer({ sessionId: 'session-1' })
+  const tree = panelElement.type(panelElement.props)
+  const capsule = findElement(tree, (element) => element.type === 'button' &&
+    String(element.props.className || '').includes('msr-capsule'))
+  assert.ok(capsule, 'collapsed capsule rendered')
+  const dots = []
+  visit(capsule, (element) => {
+    if (String(element.props?.className || '').includes('msr-capsule-dot')) dots.push(element)
+  })
+  assert.deepEqual(dots.map((dot) => dot.props.children), ['5', '1'],
+    'first dot counts memory entries, second counts pending candidates')
 })
