@@ -20,6 +20,7 @@ import {
   normalizeBullets,
   renderSummarizePrompt,
   splitModelRef,
+  summarizeWithChildProcess,
   turnAnchor,
   type Turn,
 } from "../capture.ts";
@@ -482,4 +483,40 @@ test("a configured [prompts] summarize template reaches the model", async () => 
     h.cleanup();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("pi -p summarizer fallback passes the turn text on stdin, not argv", async t => {
+  const root = mkdtempSync(join(tmpdir(), "memsearch-pi-fallback-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const record = join(root, "spawn.json");
+  const fake = join(root, "fake-pi.cjs");
+  writeFileSync(
+    fake,
+    `const fs = require("node:fs");
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { input += chunk; });
+process.stdin.on("end", () => {
+  fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), stdin: input }));
+  process.stdout.write("- summary from stdin\\n");
+});
+`,
+  );
+  const turnText = `[User]: secret prompt ${"x".repeat(20_000)}`;
+
+  const summary = await summarizeWithChildProcess(
+    turnText,
+    "You are Pi's memory clerk.",
+    { ...DEFAULT_PI_CONFIG, summarizeModel: "anthropic/claude-haiku" },
+    root,
+    [process.execPath, fake],
+  );
+
+  assert.equal(summary, "- summary from stdin");
+  const captured = JSON.parse(readFileSync(record, "utf-8")) as { argv: string[]; stdin: string };
+  assert.equal(captured.stdin, turnText);
+  assert.equal(captured.argv.includes(turnText), false);
+  assert.equal(captured.argv.some((arg) => arg.includes("secret prompt")), false);
+  assert.equal(captured.argv.includes("--system-prompt"), true);
+  assert.equal(captured.argv[captured.argv.indexOf("--model") + 1], "anthropic/claude-haiku");
 });

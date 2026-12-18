@@ -37,7 +37,7 @@ def native_cli(tmp_path, monkeypatch):
         "    print(response)\n",
         encoding="utf-8",
     )
-    for name in ("claude", "codex", "dsh"):
+    for name in ("claude", "codex", "dsh", "pi"):
         if os.name == "nt":
             launcher = directory / f"{name}.cmd"
             launcher.write_text(f'@"{sys.executable}" -X utf8 "%~dp0capture.py" %*\n', encoding="utf-8")
@@ -52,10 +52,11 @@ def native_cli(tmp_path, monkeypatch):
     monkeypatch.setenv("TEST_NATIVE_REPORT", str(report))
     monkeypatch.delenv("DSH_CLI", raising=False)
     monkeypatch.delenv("MEMSEARCH_CODEX_PROFILE", raising=False)
+    monkeypatch.delenv("MEMSEARCH_PI_BIN", raising=False)
     return directory, script, report
 
 
-@pytest.mark.parametrize("platform", ["claude-code", "codex", "dsh"])
+@pytest.mark.parametrize("platform", ["claude-code", "codex", "dsh", "pi"])
 def test_native_cli_receives_long_unicode_prompt_on_stdin(native_cli, tmp_path, platform):
     runner = _load_runner()
     _, _, report = native_cli
