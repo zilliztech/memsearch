@@ -450,6 +450,15 @@ window.__ModuleLoader__.load({
       // response for an older open must never overwrite a newer file's or a
       // post-save reload's entries.
       var entrySeq = useRef(0)
+      // Drop the entries cache AND invalidate any in-flight entries request:
+      // every response is admitted only while its seq equals entrySeq.current,
+      // so bumping the counter here makes a stale response that arrives after
+      // an invalidation (file switch, entering edit mode, successful save,
+      // file delete) fall through instead of backfilling the cleared cache.
+      var clearEntries = function () {
+        entrySeq.current += 1
+        setEntries(null)
+      }
       var fetchPreview = function (rel) {
         var seq = ++reqSeq.current
         setPreview({ text: null })
@@ -471,7 +480,7 @@ window.__ModuleLoader__.load({
         setEditing(false)
         setDraft('')
         setConfirm(null)
-        setEntries(null)
+        clearEntries()
         setShowEntries(false)
         if (PREVIEW_EXTS.indexOf(ext) < 0) {
           if (seq === reqSeq.current) setPreview({ err: 'File type .' + ext + ' is not supported for preview (read-only .md/.json/.txt/.toml and similar text).' })
@@ -480,7 +489,7 @@ window.__ModuleLoader__.load({
         fetchPreview(rel)
       }
       var loadEntries = function (file) {
-        if (!isJournalFile(file)) { setEntries(null); return }
+        if (!isJournalFile(file)) { clearEntries(); return }
         var seq = ++entrySeq.current
         fetch('/memsearch-dsh/memories?sessionId=' + encodeURIComponent(sessionId) + '&file=' + encodeURIComponent(file))
           .then(function (res) { return res.json() })
@@ -512,10 +521,11 @@ window.__ModuleLoader__.load({
             onToast({ kind: 'ok', text: 'Saved ' + sel[0].rel + (backupName ? ' — previous version backed up to ' + backupName : '') })
             onChanged()
             fetchPreview(sel[0].rel)
-            // Drop the entries cache: the journal just changed on disk, and
-            // the strip is closed while editing, so the next expansion must
-            // refetch instead of resurfacing pre-edit entries.
-            setEntries(null)
+            // Drop the entries cache and invalidate in-flight loads: the
+            // journal just changed on disk, so a pre-edit response arriving
+            // after the save must not backfill pre-edit (or already deleted)
+            // entries, and the next expansion must refetch.
+            clearEntries()
             if (showEntries[0]) loadEntries(sel[0].rel)
           })
           .catch(function (err) { fail(err, 'save failed') })
@@ -546,7 +556,7 @@ window.__ModuleLoader__.load({
             onChanged()
             setSel(null)
             setPreview(null)
-            setEntries(null)
+            clearEntries()
             setShowEntries(false)
             loadDir('')
           })
@@ -602,7 +612,7 @@ window.__ModuleLoader__.load({
             editing[0]
               ? h('span', { style: { color: 'var(--msr-text-2)', fontSize: 11 } }, 'Editing ' + selFile + ' — saving backs up the previous version first')
               : [
-                  h('button', { className: 'msr-btn', key: 'edit', onClick: function () { setDraft(preview[0] && preview[0].text !== null ? preview[0].text : ''); setShowEntries(false); setEntries(null); setEditing(true) } }, 'Edit'),
+                  h('button', { className: 'msr-btn', key: 'edit', onClick: function () { setDraft(preview[0] && preview[0].text !== null ? preview[0].text : ''); setShowEntries(false); clearEntries(); setEditing(true) } }, 'Edit'),
                   h('button', {
                     className: 'msr-btn ghost danger', key: 'del',
                     onClick: function () { if (confirm[0] && confirm[0].type === 'file') { deleteFile() } else { setConfirm({ type: 'file' }) } },

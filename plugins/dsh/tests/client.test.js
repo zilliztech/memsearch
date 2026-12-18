@@ -311,3 +311,79 @@ test('an older entries response cannot replace a newer journal load', async () =
   assert.equal(applied.length, 1, 'only the newest load was applied')
   assert.equal(applied[0][0].preview, 'B')
 })
+
+test('a stale in-flight entries load cannot backfill after switching files without expanding', async () => {
+  // Repro: expand A's entries (fetch in flight) → click file B (cache cleared,
+  // B NOT expanded) → A's response arrives. It must not repopulate the cache:
+  // the next expansion of B has to issue its own request.
+  const { Browser, context, renderWith } = createHarness()
+  const pending = []
+  context.fetch = (url) => new Promise((resolve) => pending.push({ url, resolve }))
+  const files = ['2026-01-01.md', '2026-01-02.md']
+  const entriesSet = []
+  const setters = []
+  setters[10] = (value) => entriesSet.push(value)
+
+  renderWith(journalBrowserState({ sel: '2026-01-01.md', files }), setters)
+  let tree = Browser({ sessionId: 'session-1' })
+  entriesHeader(tree).props.onClick() // loadEntries(A) in flight (seq 1)
+
+  renderWith(journalBrowserState({ sel: '2026-01-01.md', files }), setters)
+  tree = Browser({ sessionId: 'session-1' })
+  fileRow(tree, '2026-01-02.md').props.onClick() // openFile(B): cache cleared, NOT expanded
+
+  // A's response lands AFTER the switch — must be dropped by the guard.
+  const loadA = pending.find((p) => p.url.includes('file=2026-01-01.md'))
+  loadA.resolve({ ok: true, json: async () => ({ entries: [{ id: '2026-01-01.md#0', preview: 'A' }] }) })
+  await flushPromises()
+  assert.ok(entriesSet.includes(null), 'openFile(B) cleared the cache')
+  assert.ok(!entriesSet.some((value) => Array.isArray(value)),
+    "A's stale response did not backfill the cleared cache")
+
+  // Expanding B now sees an empty cache and issues its own request.
+  renderWith(journalBrowserState({ sel: '2026-01-02.md', files }), setters)
+  tree = Browser({ sessionId: 'session-1' })
+  entriesHeader(tree).props.onClick()
+  const loads = pending.filter((p) => p.url.includes('/memsearch-dsh/memories?'))
+  assert.equal(loads.length, 2, 'a fresh request was issued for file B')
+  assert.ok(loads[1].url.includes('file=2026-01-02.md'))
+  assert.ok(!entriesSet.some((value) => Array.isArray(value)), 'B entries still pending, nothing applied')
+})
+
+test('a pre-edit in-flight entries response arriving after a successful save stays dropped', async () => {
+  // Repro: expand the current file's entries (fetch in flight) → Edit → Save
+  // succeeds (cache cleared) → the pre-edit response arrives afterwards. The
+  // cache must stay null: no backfill of pre-edit entries on the next expansion.
+  const { Browser, context, renderWith } = createHarness()
+  const pending = []
+  context.fetch = (url, init) => new Promise((resolve) => pending.push({ url, init, resolve }))
+  const entriesSet = []
+  const setters = []
+  setters[10] = (value) => entriesSet.push(value)
+
+  renderWith(journalBrowserState({ sel: '2026-01-02.md' }), setters)
+  let tree = Browser({ sessionId: 'session-1' })
+  entriesHeader(tree).props.onClick() // pre-edit loadEntries in flight (seq 1)
+
+  renderWith(journalBrowserState({ sel: '2026-01-02.md' }), setters)
+  tree = Browser({ sessionId: 'session-1' })
+  buttonByText(tree, 'Edit').props.onClick() // entering edit mode invalidates (seq 2)
+
+  renderWith(journalBrowserState({ sel: '2026-01-02.md', editing: true }), setters)
+  tree = Browser({ sessionId: 'session-1' })
+  buttonByText(tree, 'Save').props.onClick()
+  const save = pending.find((p) => p.url === '/memsearch-dsh/memory-save')
+  save.resolve({ ok: true, json: async () => ({ ok: true, file: '2026-01-02.md', backup: '/b/x.bak' }) })
+  await flushPromises()
+
+  // The pre-edit response lands AFTER the save — must stay dropped.
+  const preEdit = pending.find((p) => p.url.includes('/memsearch-dsh/memories?'))
+  preEdit.resolve({ ok: true, json: async () => ({ entries: [{ id: '2026-01-02.md#0', preview: 'pre-edit' }] }) })
+  await flushPromises()
+
+  assert.ok(entriesSet.includes(null), 'save cleared the cache')
+  assert.ok(!entriesSet.some((value) => Array.isArray(value)),
+    'the stale pre-edit response did not backfill after the save')
+  assert.equal(pending.filter((p) => p.url.includes('/memsearch-dsh/memories?')).length, 1,
+    'no reload while the strip is closed; the next expansion refetches')
+})
