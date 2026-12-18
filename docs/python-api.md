@@ -165,7 +165,7 @@ n = await mem.index_file("./memory/2026-02-12.md")
 ### `search`
 
 ```python
-await mem.search(query, *, top_k=10) -> list[dict]
+await mem.search(query, *, top_k=10, source_prefix=None) -> list[dict]
 ```
 
 Semantic search across indexed chunks. Returns a list of result dicts, sorted by relevance.
@@ -174,6 +174,7 @@ Semantic search across indexed chunks. Returns a list of result dicts, sorted by
 |-----------|------|---------|-------------|
 | `query` | `str` | *(required)* | Natural-language search query |
 | `top_k` | `int` | `10` | Maximum number of results |
+| `source_prefix` | `str` or `Path` | `None` | Match a literal path prefix. To search a directory that is missing locally, pass a string ending in `/`, such as `"/data/notes/"`. |
 
 **Return value:** Each dict contains:
 

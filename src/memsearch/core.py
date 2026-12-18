@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -22,6 +23,30 @@ from .scanner import ScannedFile, scan_paths, should_index_path
 from .store import MilvusStore
 
 logger = logging.getLogger(__name__)
+
+
+def _milvus_string(value: str) -> str:
+    """Quote *value* as a Milvus filter string literal."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _source_prefix_filter(source_prefix: str | Path) -> str:
+    """Match literal path prefixes, keeping directory searches below the directory."""
+    # Path strips trailing separators. The indexed directory may only exist on another host.
+    explicit_directory = os.fspath(source_prefix).endswith(("/", os.sep))
+    path = Path(source_prefix).expanduser().resolve()
+    prefix = str(path)
+    if explicit_directory or path.is_dir():
+        prefix = prefix.rstrip(os.sep) + os.sep
+
+    # A string range treats '%' and '_' literally, including in directory names.
+    # Carry past the largest Unicode scalar and skip the surrogate range.
+    # The absolute path always leaves at least its root separator.
+    upper_base = prefix.rstrip("\U0010ffff")
+    last = ord(upper_base[-1])
+    upper = upper_base[:-1] + chr(0xE000 if last == 0xD7FF else last + 1)
+    return f"(source >= {_milvus_string(prefix)} and source < {_milvus_string(upper)})"
 
 
 class MemSearch:
@@ -231,8 +256,8 @@ class MemSearch:
         top_k:
             Maximum results to return.
         source_prefix:
-            Optional path prefix to scope results. Only chunks whose
-            ``source`` starts with this prefix are returned.
+            Literal path prefix. Existing directories include their descendants.
+            Use a string ending in ``/`` for a directory that is missing locally.
 
         Returns
         -------
@@ -243,9 +268,7 @@ class MemSearch:
         self._store._require_collection()
         filter_expr = ""
         if source_prefix is not None:
-            prefix = str(Path(source_prefix).expanduser().resolve())
-            escaped = prefix.replace("\\", "\\\\").replace('"', '\\"')
-            filter_expr = f'source like "{escaped}%"'
+            filter_expr = _source_prefix_filter(source_prefix)
 
         embeddings = await self._embedder.embed([query])
         fetch_k = top_k * 3 if self._reranker_model else top_k

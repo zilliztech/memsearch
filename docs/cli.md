@@ -468,6 +468,7 @@ and the [bilingual evaluation](https://github.com/zilliztech/memsearch/blob/main
 |------|-------|---------|-------------|
 | `QUERY` | | *(required)* | Natural-language search query |
 | `--top-k` | `-k` | `5` | Maximum number of results to return |
+| `--source-prefix` | | | Match a literal path prefix. Existing directories include their subdirectories. Use a trailing `/` for a directory that is missing locally. |
 | `--provider` | `-p` | `openai` | Embedding provider (must match the provider used at index time) |
 | `--model` | `-m` | provider default | Override the embedding model |
 | `--base-url` | | *(none)* | OpenAI-compatible API base URL |
