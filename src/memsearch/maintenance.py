@@ -792,4 +792,4 @@ def _record_failure_state(
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now().astimezone().isoformat()

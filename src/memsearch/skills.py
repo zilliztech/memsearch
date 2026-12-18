@@ -23,7 +23,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from hashlib import sha1
 from importlib import resources
 from pathlib import Path
@@ -62,7 +62,7 @@ class DistillResult:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now().astimezone().isoformat()
 
 
 def resolve_roots(project_dir: str | Path | None, memsearch_dir: str | Path | None) -> tuple[Path, Path]:
