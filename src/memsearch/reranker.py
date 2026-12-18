@@ -23,6 +23,8 @@ from typing import Any
 
 import numpy as np
 
+from ._onnx_tokenizer import load_onnx_tokenizer
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_RERANKER = "Alibaba-NLP/gte-reranker-modernbert-base"
@@ -76,7 +78,7 @@ class _OnnxCachedModel:
     """Holds a loaded ONNX session + tokenizer for reuse."""
 
     session: Any  # onnxruntime.InferenceSession
-    tokenizer: Any  # tokenizers.Tokenizer
+    tokenizer: Any  # Batch encoder returned by load_onnx_tokenizer
     input_names: set[str] = field(default_factory=set)
 
 
@@ -110,7 +112,6 @@ def _load_onnx_model(model_name: str) -> _OnnxCachedModel:
             return _onnx_cache[model_name]
 
     from huggingface_hub import hf_hub_download, list_repo_files
-    from tokenizers import Tokenizer
 
     repo_id = model_name
     onnx_file = None
@@ -128,9 +129,7 @@ def _load_onnx_model(model_name: str) -> _OnnxCachedModel:
     model_path = hf_hub_download(repo_id, onnx_file)
 
     tok_path = hf_hub_download(repo_id, "tokenizer.json")
-    tokenizer = Tokenizer.from_file(tok_path)
-    tokenizer.enable_truncation(max_length=_MAX_RERANK_TOKENS)
-    tokenizer.no_padding()
+    tokenizer = load_onnx_tokenizer(tok_path, max_length=_MAX_RERANK_TOKENS, padding=False)
 
     import onnxruntime as ort
 
@@ -162,7 +161,7 @@ def _rerank_onnx(query: str, results: list[dict[str, Any]], model_name: str, top
     model = _load_onnx_model(model_name)
 
     pairs = [(query, r["content"]) for r in results]
-    encoded = [model.tokenizer.encode(*pair) for pair in pairs]
+    encoded = model.tokenizer.encode_batch(pairs)
 
     max_len = max(len(e.ids) for e in encoded)
     batch_size = len(encoded)

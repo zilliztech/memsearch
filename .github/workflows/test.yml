@@ -36,6 +36,14 @@ jobs:
       - name: Run tests with coverage
         run: uv run python -m pytest --cov --cov-report=term-missing
 
+      # The all-extras environment also installs transformers, which requires tokenizers 0.x.
+      - name: Check ONNX embedding and reranking with tokenizers 1.x
+        if: matrix.python-version == '3.12'
+        run: >-
+          uv run --no-project --isolated --with-editable ".[onnx]"
+          --with "tokenizers>=1,<2" --with pytest --with pytest-asyncio
+          python -m pytest tests/test_embeddings_onnx_tokenizers_compat.py -q
+
   opencode:
     name: OpenCode plugin
     runs-on: ubuntu-latest

@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 from functools import partial
 
+from .._onnx_tokenizer import load_onnx_tokenizer
+
 
 class OnnxEmbedding:
     """ONNX Runtime embedding provider.
@@ -37,7 +39,6 @@ class OnnxEmbedding:
             ) from exc
 
         from huggingface_hub import hf_hub_download, list_repo_files
-        from tokenizers import Tokenizer
 
         # Try offline first (local cache only, no network requests).
         # When files are already cached, hf_hub_download normally still sends
@@ -46,19 +47,7 @@ class OnnxEmbedding:
         # Codex read-only sandbox) where DNS/network is blocked.
         tok_path, model_path = self._download_model_files(model, hf_hub_download, list_repo_files)
 
-        self._tokenizer = Tokenizer.from_file(tok_path)
-        # tokenizers 1.0 replaced enable_padding/enable_truncation with the
-        # padding/truncation properties and moved encode_batch behind compile().
-        if hasattr(self._tokenizer, "enable_padding"):
-            self._tokenizer.enable_padding(pad_id=1, pad_token="<pad>")
-            self._tokenizer.enable_truncation(max_length=8192)
-            self._encode_batch = self._tokenizer.encode_batch
-        else:
-            from tokenizers import Padding, Truncation
-
-            self._tokenizer.padding = Padding(pad_id=1, pad_token="<pad>")
-            self._tokenizer.truncation = Truncation(max_length=8192)
-            self._encode_batch = self._tokenizer.compile().encode_batch
+        self._tokenizer = load_onnx_tokenizer(tok_path, max_length=8192, padding=True)
 
         self._session = ort.InferenceSession(model_path)
         self._output_names = [o.name for o in self._session.get_outputs()]
@@ -149,8 +138,7 @@ class OnnxEmbedding:
     def _encode(self, texts: list[str]) -> list[list[float]]:
         import numpy as np
 
-        encode_batch = getattr(self, "_encode_batch", None) or self._tokenizer.encode_batch
-        encoded = encode_batch(texts)
+        encoded = self._tokenizer.encode_batch(texts)
         input_ids = np.array([e.ids for e in encoded], dtype=np.int64)
         attention_mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
         feed = {

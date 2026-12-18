@@ -1,4 +1,4 @@
-"""Tests that OnnxEmbedding works with both tokenizers 0.x and 1.x APIs."""
+"""ONNX embedding and reranking with the installed tokenizers API."""
 
 from __future__ import annotations
 
@@ -105,3 +105,37 @@ def test_onnx_embedding_works_with_installed_tokenizers(tmp_path: Path, monkeypa
     assert emb._session.last_feed["input_ids"].shape == (2, 5)
     assert emb._session.last_feed["input_ids"][0].tolist() == [2, 1, 1, 1, 1]
     assert emb._session.last_feed["attention_mask"][0].tolist() == [1, 0, 0, 0, 0]
+
+
+def test_onnx_reranker_encodes_pairs_and_truncates_long_documents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import huggingface_hub as hub
+    import onnxruntime as ort
+
+    from memsearch import reranker
+
+    class RerankSession(_StubSession):
+        def get_inputs(self) -> list[_StubNode]:
+            return [*super().get_inputs(), _StubNode("token_type_ids")]
+
+        def run(self, _output_names, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+            self.last_feed = feed
+            return [np.array([[0.0], [1.0]], dtype=np.float32)]
+
+    tok_path = _write_minimal_tokenizer(tmp_path)
+    session = RerankSession("stub.onnx")
+    monkeypatch.setattr(reranker, "_onnx_cache", {})
+    monkeypatch.setattr(hub, "list_repo_files", lambda _repo: ["model.onnx", "tokenizer.json"])
+    monkeypatch.setattr(hub, "hf_hub_download", lambda _repo, name: tok_path if name == "tokenizer.json" else name)
+    monkeypatch.setattr(ort, "InferenceSession", lambda _path: session)
+
+    results = [{"content": "world"}, {"content": "longer " * 600}]
+    ranked = reranker.rerank("hello", results, model_name="stub", top_k=1)
+    assert ranked[0]["content"] == results[1]["content"]
+    feed = session.last_feed
+    assert feed is not None
+    assert feed["input_ids"].shape == (2, 512)
+    assert feed["input_ids"][0, :3].tolist() == [2, 3, 0]
+    assert feed["attention_mask"].sum(axis=1).tolist() == [2, 512]
+    assert feed["token_type_ids"][0, :3].tolist() == [0, 1, 0]
