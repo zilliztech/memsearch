@@ -401,6 +401,51 @@ def test_installed_candidate_with_legacy_meta_is_pending(tmp_path: Path) -> None
     assert listed[0]["pending_reason"] == "updated"
 
 
+def test_skill_file_hash_normalizes_crlf(tmp_path: Path) -> None:
+    path = tmp_path / "SKILL.md"
+    path.write_bytes(b"---\r\nname: demo\r\n---\r\n\r\n## Body\r\n")
+    expected = skills_mod._git_blob_hash("---\nname: demo\n---\n\n## Body\n")
+    assert skills_mod._skill_file_hash(path) == expected
+
+
+def test_installed_crlf_store_is_not_flagged_pending(tmp_path: Path) -> None:
+    """A store written by Windows text mode (CRLF bytes) must not stay pending."""
+    project = tmp_path / "repo"
+    skills_mod.add("demo", "Demo skill. Use when testing.", "## Demo\n\n1. step", project_dir=project)
+    skill_dir = project / ".memsearch" / "skill-candidates" / "demo"
+    skill_md = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+
+    # Simulate an affected Windows store: CRLF bytes on disk while the hashes
+    # in meta.json were recorded from LF-normalized text.
+    (skill_dir / "SKILL.md").write_bytes(skill_md.replace("\n", "\r\n").encode("utf-8"))
+    meta_path = skill_dir / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["status"] = "installed"
+    meta["content_hash"] = skills_mod._git_blob_hash(skill_md)
+    meta["installed_hash"] = meta["content_hash"]
+    meta["installed_paths"] = [str(project / ".claude" / "skills" / "demo" / "SKILL.md")]
+    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    listed = skills_mod.list_candidates(project / ".memsearch")
+    assert listed[0]["pending_install"] is False
+    assert "pending_reason" not in listed[0]
+
+
+def test_skill_md_writes_keep_lf_line_endings(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    _seed_memory(project)
+    cfg = MemSearchConfig()
+    _enable(cfg)
+
+    skills_mod.distill(platform="claude-code", project_dir=project, cfg=cfg, llm_runner=_one_skill_runner())
+    store_md = project / ".memsearch" / "skill-candidates" / "run-tests" / "SKILL.md"
+    assert b"\r\n" not in store_md.read_bytes()
+
+    dest = project / ".claude" / "skills"
+    skills_mod.install("run-tests", [str(dest)], project_dir=project)
+    assert b"\r\n" not in (dest / "run-tests" / "SKILL.md").read_bytes()
+
+
 def test_cli_skills_status_outputs_hint(tmp_path: Path, monkeypatch) -> None:
     from click.testing import CliRunner
 
