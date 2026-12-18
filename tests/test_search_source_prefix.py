@@ -44,7 +44,7 @@ def _add(mem: MemSearch, *sources: Path) -> None:
     )
 
 
-async def _sources(mem: MemSearch, prefix: Path) -> set[str]:
+async def _sources(mem: MemSearch, prefix: str | Path) -> set[str]:
     return {hit["source"] for hit in await mem.search("pricing", top_k=10, source_prefix=prefix)}
 
 
@@ -55,6 +55,17 @@ async def test_directory_prefix_excludes_sibling_directories(mem, tmp_path: Path
     _add(mem, inside, nested, sibling)
 
     assert await _sources(mem, tmp_path / "notes") == {str(inside), str(nested)}
+
+
+async def test_trailing_slash_scopes_directory_missing_locally(mem, tmp_path: Path):
+    directory = tmp_path / "notes"
+    inside = directory / "sub" / "a.md"
+    sibling = tmp_path / "notes-old" / "b.md"
+    _add(mem, inside, sibling)
+    directory.rename(tmp_path / "moved")
+
+    assert await _sources(mem, f"{directory}/") == {str(inside)}
+    assert await _sources(mem, str(directory)) == {str(inside), str(sibling)}
 
 
 async def test_underscore_and_percent_are_not_wildcards(mem, tmp_path: Path):

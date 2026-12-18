@@ -356,7 +356,7 @@ def index(
     "--source-prefix",
     default=None,
     type=click.Path(),
-    help="Only search chunks whose source path starts with this prefix.",
+    help="Filter by literal path prefix. End with / to scope a directory even if it is missing locally.",
 )
 @_common_options
 @click.option("--reranker-model", default=None, help="Cross-encoder model for reranking (empty string disables).")

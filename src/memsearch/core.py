@@ -31,22 +31,16 @@ def _milvus_string(value: str) -> str:
     return f'"{escaped}"'
 
 
-def _source_prefix_filter(prefix_path: Path) -> str:
-    """Filter for chunks whose ``source`` starts with *prefix_path*.
+def _source_prefix_filter(source_prefix: str | Path) -> str:
+    """Match literal path prefixes, keeping directory searches below the directory."""
+    # Path strips trailing separators. The indexed directory may only exist on another host.
+    explicit_directory = os.fspath(source_prefix).endswith(("/", os.sep))
+    path = Path(source_prefix).expanduser().resolve()
+    prefix = str(path)
+    if explicit_directory or path.is_dir():
+        prefix = prefix.rstrip(os.sep) + os.sep
 
-    A string range is used instead of ``LIKE`` so that ``%`` and ``_`` in a
-    path are matched literally rather than as wildcards. An existing directory
-    only matches the files under it, not sibling paths that share its string
-    prefix (``notes`` vs ``notes-old``).
-    """
-    prefix = str(prefix_path)
-    if prefix_path.is_dir():
-        base = prefix.rstrip(os.sep)
-        lower, upper = base + os.sep, base + chr(ord(os.sep) + 1)
-        return (
-            f"(source == {_milvus_string(base)} or "
-            f"(source >= {_milvus_string(lower)} and source < {_milvus_string(upper)}))"
-        )
+    # A string range treats '%' and '_' literally, including in directory names.
     upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
     return f"(source >= {_milvus_string(prefix)} and source < {_milvus_string(upper)})"
 
@@ -263,8 +257,8 @@ class MemSearch:
         top_k:
             Maximum results to return.
         source_prefix:
-            Optional path prefix to scope results. Only chunks whose
-            ``source`` starts with this prefix are returned.
+            Literal path prefix. Existing directories include their descendants.
+            Use a string ending in ``/`` for a directory that is missing locally.
 
         Returns
         -------
@@ -275,7 +269,7 @@ class MemSearch:
         self._store._require_collection()
         filter_expr = ""
         if source_prefix is not None:
-            filter_expr = _source_prefix_filter(Path(source_prefix).expanduser().resolve())
+            filter_expr = _source_prefix_filter(source_prefix)
 
         embeddings = await self._embedder.embed([query])
         fetch_k = top_k * 3 if self._reranker_model else top_k
