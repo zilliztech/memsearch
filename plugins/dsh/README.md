@@ -9,7 +9,7 @@ backed by a Milvus hybrid search index.
 capture  ── session/event turn/end ──> summarize (dsh-headless agent default, or custom-llm) ──> memory/YYYY-MM-DD.md
 hint     ── agent/pre-step step 1  ──> remind the agent to use memory-recall when needed
 recall   ── native memory-recall skill ──> search → expand → transcript
-review   ── web UI dock panel ──> GET/POST /memsearch-dsh/* ──> list candidates / queue review / install
+review   ── web UI dock panel ──> GET/POST /memsearch-dsh/* ──> browse/search/edit memory, list candidates / queue review / install
 ```
 
 ## Prerequisites
@@ -267,9 +267,50 @@ through the DSH logger.
   The panel therefore reflects the project of the session you are viewing on a
   multi-project web surface. The routes are registered once the DSH web server
   service becomes available (the memsearch plugin mounts in the base bundle
-  layer, before the web server starts; `apply` retries on a 1s unref'd timer).
-  Headless / TUI profiles have no browser: the `webServer` service never
-  appears, no routes are registered, and everything else is unchanged.
+  layer, before the web server starts; `apply` retries — 1s initially, with
+  exponential backoff up to 30s — and only latches after a successful
+  registration). Headless / TUI profiles have no browser: the `webServer`
+  service never appears, no routes are registered, and everything else is
+  unchanged.
+  Route lifecycle: every route registers through `ctx.effect(()
+  => webServer.register(...))`, so DSH HMR / profile re-composition removes
+  the old fiber's routes on disposal instead of leaking them (a leak made the
+  next registration fail with `webserver: duplicate exact route` and kept the
+  stale handler answering). A failed registration attempt rolls back the
+  routes it already installed so the retry starts clean.
+- **Memory tab** — the panel's Memory tab browses the project's journal files
+  (`memory/YYYY-MM-DD.md`), searches entry text, edits and saves journals,
+  deletes single entries or whole files, and lists/restores backups. Every
+  mutation first copies the target file into `.memsearch/memory-backups/`
+  (`<name>.<YYYYMMDD-HHmmss>[-<mmm>[-<nnn>]].bak`) and then re-runs `memsearch index` for the
+  project, so the vector index stays in sync. Same-second mutations get a
+  millisecond (then counter) suffix, so every backup keeps its own content. The dock capsule counts real
+  memory entries (pending skill candidates get a second dot when present).
+  The backing JSON routes, all behind the same authentication gate:
+  - `GET /memsearch-dsh/memories?sessionId=<id>` — journal summary
+    (`files`, `totalEntries`); `&file=<YYYY-MM-DD.md>` returns that file's
+    parsed entries (`id`, `time`, `session`, `turn`, `preview`).
+  - `GET /memsearch-dsh/memory-search?sessionId=<id>&q=<text>` — case-insensitive
+    entry-text matches (capped at 100 hits).
+  - `POST /memsearch-dsh/memory-save` with `{ sessionId, file, content }` —
+    backup + write + re-index (journal file names only, 256 KiB cap).
+  - `POST /memsearch-dsh/memory-delete-entry` with `{ sessionId, file, id }`
+    (`id` = `<file>#<ordinal>`) — splice one entry block out.
+  - `POST /memsearch-dsh/memory-delete-file` with `{ sessionId, file }`.
+  - `GET /memsearch-dsh/memory-backups?sessionId=<id>` — newest first.
+  - `POST /memsearch-dsh/memory-restore` with `{ sessionId, backup }` — the
+    current file content is backed up before it is replaced.
+- **Authentication (DSH 0.2.2-rc.2+ / 0.3)** — every `/memsearch-dsh/*` route
+  reuses the host's connection policy. When `Connection.admit` exists (DSH
+  0.3), the plugin opens one `ctx.inject(['connection',
+  'connection.authentication'], ...)` scope for its whole lifetime and each
+  request calls the scoped connection's `admit({ method, headers, socket,
+  url })`, awaiting the returned `PeerAdmission`: a numeric
+  `answer.rejection` is honored as the denial status, an unusable answer
+  denies 403, and any failure (or a scope that never resolves within 10s)
+  fails closed with 503. The scope fiber belongs to the plugin, so the host
+  disposes it on re-composition — one fiber per plugin lifetime, never per
+  request. Older hosts keep the legacy `requestRejection({ headers })` path.
 
 ## Uninstall
 
