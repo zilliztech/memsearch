@@ -626,7 +626,6 @@ export class CaptureCoordinator {
     const env: NodeJS.ProcessEnv = { ...process.env, MEMSEARCH_NO_WATCH: "1", MEMSEARCH_DISABLE: "1" };
     const args = ["-p", "--no-session", "--no-tools", "--no-skills", "--no-context-files", "--system-prompt", systemPrompt];
     if (config.summarizeModel) args.push("--model", config.summarizeModel);
-    args.push(turnText);
     return new Promise<string | undefined>((settle) => {
       let settled = false;
       const done = (value?: string) => {
@@ -646,9 +645,10 @@ export class CaptureCoordinator {
       child.stdout?.on("data", (chunk) => {
         stdout += String(chunk);
       });
-      // `pi -p` waits for EOF when stdin is a pipe: keep it closed.
+      // `pi -p` reads piped stdin as the prompt and waits for EOF: send the
+      // turn text there so it never hits command-line length limits.
       child.stdin?.on("error", () => { /* ignore */ });
-      child.stdin?.end();
+      child.stdin?.end(turnText);
       child.on("error", () => done(undefined));
       child.on("close", () => done(normalizeBullets(stdout) || undefined));
     });
