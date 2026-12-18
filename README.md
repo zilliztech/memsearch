@@ -118,6 +118,20 @@ $memory-recall what did we discuss about deployment?
 </details>
 
 <details open>
+<summary><h3>For GitHub Copilot CLI Users</h3></summary>
+
+```shell
+uv tool install "memsearch[onnx]"
+copilot plugin install juliend2/memsearch:plugins/copilot-cli
+```
+
+Start a new Copilot CLI session. Completed turns are saved as Markdown excerpts.
+In a later session, ask “What did we decide about deployment? Use the memory-recall skill.”
+See [setup, storage, and privacy](docs/platforms/copilot-cli.md).
+
+</details>
+
+<details open>
 <summary><h3>For Antigravity Users</h3></summary>
 
 Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), sign in, then install MemSearch:

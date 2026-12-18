@@ -56,6 +56,7 @@ nav:
     - Installation: platforms/codex/installation.md
     - How It Works: platforms/codex/how-it-works.md
     - Memory Recall: platforms/codex/memory-recall.md
+  - GitHub Copilot CLI Plugin: platforms/copilot-cli.md
   - Antigravity Plugin:
     - Overview: platforms/antigravity/index.md
     - Installation: platforms/antigravity/installation.md

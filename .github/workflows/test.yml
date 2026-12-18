@@ -44,6 +44,19 @@ jobs:
           --with "tokenizers>=1,<2" --with pytest --with pytest-asyncio
           python -m pytest tests/test_embeddings_onnx_tokenizers_compat.py -q
 
+  copilot-cli:
+    name: Copilot CLI plugin (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - run: node --test plugins/copilot-cli/tests/memory.test.mjs
+
   opencode:
     name: OpenCode plugin
     runs-on: ubuntu-latest
