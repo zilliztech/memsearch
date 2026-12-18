@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CaptureCoordinator,
   UNAVAILABLE_SUMMARY,
   anchorTurnId,
   appendTurn,
@@ -17,9 +18,11 @@ import {
   normalizeBullets,
   renderSummarizePrompt,
   splitModelRef,
+  summarizeWithChildProcess,
   turnAnchor,
   type Turn,
 } from "../capture.ts";
+import { DEFAULT_PI_CONFIG, IndexScheduler, WatchProcess } from "../runtime.ts";
 
 const SESSION = "session-9f1c";
 const FILE = "/Users/x/.pi/agent/sessions/--repo--/2026-12-03T06-20-00_9f1c.jsonl";
@@ -215,4 +218,39 @@ test("date helpers are zero-padded and local", () => {
   const at = new Date(2026, 0, 5, 7, 8);
   assert.equal(dateKey(at), "2026-01-05");
   assert.equal(clockTime(at), "07:08");
+});
+
+test("pi -p summarizer fallback passes the turn text on stdin, not argv", async t => {
+  const root = mkdtempSync(join(tmpdir(), "memsearch-pi-fallback-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const record = join(root, "spawn.json");
+  const fake = join(root, "fake-pi.cjs");
+  writeFileSync(
+    fake,
+    `const fs = require("node:fs");
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { input += chunk; });
+process.stdin.on("end", () => {
+  fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), stdin: input }));
+  process.stdout.write("- summary from stdin\\n");
+});
+`,
+  );
+  const turnText = `[User]: secret prompt ${"x".repeat(20_000)}`;
+
+  const summary = await summarizeWithChildProcess(
+    turnText,
+    { ...DEFAULT_PI_CONFIG, summarizeModel: "anthropic/claude-haiku" },
+    root,
+    [process.execPath, fake],
+  );
+
+  assert.equal(summary, "- summary from stdin");
+  const captured = JSON.parse(readFileSync(record, "utf-8")) as { argv: string[]; stdin: string };
+  assert.equal(captured.stdin, turnText);
+  assert.equal(captured.argv.includes(turnText), false);
+  assert.equal(captured.argv.some((arg) => arg.includes("secret prompt")), false);
+  assert.equal(captured.argv.includes("--system-prompt"), true);
+  assert.equal(captured.argv[captured.argv.indexOf("--model") + 1], "anthropic/claude-haiku");
 });

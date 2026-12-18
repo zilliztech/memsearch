@@ -490,7 +490,7 @@ export class CaptureCoordinator {
     const native = await this.summarizeWithHostModel(ctx, turnText, config);
     if (native) return native;
 
-    const fallback = await this.summarizeWithChildProcess(turnText, config);
+    const fallback = await summarizeWithChildProcess(turnText, config, this.scope.root);
     if (fallback) return fallback;
 
     return deterministicSummary(turn) || UNAVAILABLE_SUMMARY;
@@ -530,43 +530,48 @@ export class CaptureCoordinator {
       return undefined;
     }
   }
+}
 
-  /**
-   * Last-resort child process. A cold agent start per turn is expensive, so it
-   * is level 3 only; the recursion guards keep the child from capturing itself.
-   */
-  private async summarizeWithChildProcess(turnText: string, config: PiConfig): Promise<string | undefined> {
-    const invocation = piInvocation();
-    const env: NodeJS.ProcessEnv = { ...process.env, MEMSEARCH_NO_WATCH: "1", MEMSEARCH_DISABLE: "1" };
-    const args = ["-p", "--no-session", "--no-tools", "--no-skills", "--no-context-files", "--system-prompt", bundledSummarizePrompt()];
-    if (config.summarizeModel) args.push("--model", config.summarizeModel);
-    args.push(turnText);
-    return new Promise<string | undefined>((resolve) => {
-      let settled = false;
-      const done = (value?: string) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(value);
-      };
-      const child = spawnQuiet(invocation[0], [...invocation.slice(1), ...args], this.scope.root, env);
-      const timer = setTimeout(() => {
-        child?.kill("SIGTERM");
-        done(undefined);
-      }, FALLBACK_TIMEOUT_MS);
-      timer.unref?.();
-      if (!child) return done(undefined);
-      let stdout = "";
-      child.stdout?.on("data", (chunk) => {
-        stdout += String(chunk);
-      });
-      // `pi -p` waits for EOF when stdin is a pipe: keep it closed.
-      child.stdin?.on("error", () => { /* ignore */ });
-      child.stdin?.end();
-      child.on("error", () => done(undefined));
-      child.on("close", () => done(normalizeBullets(stdout) || undefined));
+/**
+ * Last-resort child process. A cold agent start per turn is expensive, so it
+ * is level 3 only; the recursion guards keep the child from capturing itself.
+ * The turn text goes over stdin (`pi -p` reads a piped stdin as the prompt);
+ * only flags and the short system prompt stay on argv.
+ */
+export function summarizeWithChildProcess(
+  turnText: string,
+  config: PiConfig,
+  cwd: string,
+  invocation: Command = piInvocation(),
+): Promise<string | undefined> {
+  const env: NodeJS.ProcessEnv = { ...process.env, MEMSEARCH_NO_WATCH: "1", MEMSEARCH_DISABLE: "1" };
+  const args = ["-p", "--no-session", "--no-tools", "--no-skills", "--no-context-files", "--system-prompt", bundledSummarizePrompt()];
+  if (config.summarizeModel) args.push("--model", config.summarizeModel);
+  return new Promise<string | undefined>((resolve) => {
+    let settled = false;
+    const done = (value?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const child = spawnQuiet(invocation[0], [...invocation.slice(1), ...args], cwd, env);
+    const timer = setTimeout(() => {
+      child?.kill("SIGTERM");
+      done(undefined);
+    }, FALLBACK_TIMEOUT_MS);
+    timer.unref?.();
+    if (!child) return done(undefined);
+    let stdout = "";
+    child.stdout?.on("data", (chunk) => {
+      stdout += String(chunk);
     });
-  }
+    // `pi -p` waits for EOF when stdin is a pipe: write the prompt and close.
+    child.stdin?.on("error", () => { /* ignore */ });
+    child.stdin?.end(turnText);
+    child.on("error", () => done(undefined));
+    child.on("close", () => done(normalizeBullets(stdout) || undefined));
+  });
 }
 
 function spawnQuiet(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): ChildProcess | undefined {  try {
