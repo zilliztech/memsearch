@@ -792,4 +792,7 @@ def _record_failure_state(
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    # Local time with an explicit offset, matching the index state writer and
+    # Pi diagnostic logs; the offset keeps each value an instant. `_is_due`
+    # parses offset-aware values, so historical `Z` stamps stay valid.
+    return datetime.now().astimezone().isoformat()

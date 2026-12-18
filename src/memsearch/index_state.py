@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -207,4 +207,7 @@ def _try_save_index_state(state_path: Path, state: dict[str, Any]) -> None:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    # Local time with an explicit offset: a UTC `Z` stamp read on a UTC+8
+    # machine shows a wall clock eight hours behind the actual time. The
+    # offset keeps every value resolvable to one instant.
+    return datetime.now().astimezone().isoformat()
