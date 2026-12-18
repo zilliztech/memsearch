@@ -87,3 +87,34 @@ test("context hash is stable and short", () => {
   assert.equal(memoryContextHash("a").length, 16);
   assert.notEqual(memoryContextHash("a"), memoryContextHash("b"));
 });
+
+test("a long older journal cannot crowd the latest notes out of the character budget", () => {
+  const memoryDir = mkdtempSync(join(tmpdir(), "memsearch-budget-"));
+  try {
+    writeFileSync(join(memoryDir, "2026-12-02.md"), "- " + "x".repeat(1200));
+    writeFileSync(join(memoryDir, "2026-12-03.md"), "- earlier\n- latest\n");
+    const text = buildMemoryContext({ memoryDir, collection: "demo", cliAvailable: true });
+    assert.ok(text.endsWith("### 2026-12-03\n- earlier\n- latest"));
+    assert.ok(!text.includes("2026-12-02"));
+    assert.ok(text.length <= 1200);
+  } finally {
+    rmSync(memoryDir, { recursive: true, force: true });
+  }
+});
+
+test("the line budget includes the separator and keeps dates with the newest notes", () => {
+  const memoryDir = mkdtempSync(join(tmpdir(), "memsearch-budget-"));
+  try {
+    for (const day of ["02", "03"]) {
+      const lines = Array.from({ length: 30 }, (_, i) => `- ${day}.${i}`);
+      writeFileSync(join(memoryDir, `2026-12-${day}.md`), lines.join("\n"));
+    }
+    const text = buildMemoryContext({ memoryDir, collection: "demo", cliAvailable: true });
+    assert.equal(text.split("\n").length, 60);
+    assert.ok(text.includes("### 2026-12-02\n- 02.7\n"));
+    assert.ok(text.includes("- 02.29\n### 2026-12-03\n- 03.0\n"));
+    assert.ok(text.endsWith("- 03.29"));
+  } finally {
+    rmSync(memoryDir, { recursive: true, force: true });
+  }
+});
