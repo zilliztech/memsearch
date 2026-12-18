@@ -35,6 +35,11 @@ class MemSearch:
         Name of the embedding backend (``"openai"``, ``"google"``, etc.).
     embedding_model:
         Override the default model for the chosen provider.
+    embedder:
+        A pre-built :class:`EmbeddingProvider` to use instead of constructing
+        one from the ``embedding_*`` arguments. Useful to share one heavy
+        provider (e.g. the ONNX model) across ``MemSearch`` instances or to
+        plug in a custom backend.
     milvus_uri:
         Milvus connection URI.  A local ``*.db`` path uses Milvus Lite,
         ``http://host:port`` connects to a Milvus server, and a
@@ -65,6 +70,7 @@ class MemSearch:
         embedding_batch_size: int = 0,
         embedding_base_url: str | None = None,
         embedding_api_key: str | None = None,
+        embedder: EmbeddingProvider | None = None,
         milvus_uri: str = "~/.memsearch/milvus.db",
         milvus_token: str | None = None,
         collection: str = "memsearch_chunks",
@@ -80,13 +86,16 @@ class MemSearch:
         self._overlap_lines = overlap_lines
         self._ignore_files = list(ignore_files or [])
         self._exclude = list(exclude or [])
-        self._embedder: EmbeddingProvider = get_provider(
-            embedding_provider,
-            model=embedding_model,
-            batch_size=embedding_batch_size,
-            base_url=embedding_base_url,
-            api_key=embedding_api_key,
-        )
+        if embedder is not None:
+            self._embedder: EmbeddingProvider = embedder
+        else:
+            self._embedder = get_provider(
+                embedding_provider,
+                model=embedding_model,
+                batch_size=embedding_batch_size,
+                base_url=embedding_base_url,
+                api_key=embedding_api_key,
+            )
         self._store = MilvusStore(
             uri=milvus_uri,
             token=milvus_token,
