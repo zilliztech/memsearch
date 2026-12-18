@@ -103,6 +103,7 @@ block (patch the `memsearch` row you inserted). All keys are optional.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `hideSkillDock` | bool | `false` | Hide the web skill-candidate dock above the composer. Toggle it in **Settings → MemSearch** (live; no restart needed). Capture, recall, and memory files are unaffected. |
 | `captureEnabled` | bool | `true` | Capture completed turns into memory. |
 | `injectEnabled` | bool | `true` | Remind the agent to use memory-recall before each turn's first step when memory exists. |
 | `summarizeEnabled` | bool | `true` | Summarize turns before writing (on failure a short unavailable note is written, never a raw dump). |
@@ -243,7 +244,9 @@ through the DSH logger.
   trigger, and interrupted runs do not permanently block maintenance.
 - **Skill review panel (web only)** — a non-blocking dock strip above the
   composer (registered into the `conversation.input.dock` slot) lists skill
-  candidates distilled into `.memsearch/skill-candidates/`. It is served by the
+  candidates distilled into `.memsearch/skill-candidates/`. Set
+  `hideSkillDock: true` (or switch it on in **Settings → MemSearch**) to hide
+  the dock; it takes effect live and leaves capture and recall unchanged. It is served by the
   plugin's browser half (`client.js`, declared through `dsh.client` in
   `package.json`) and talks to the host through two JSON routes on the DSH web
   server:

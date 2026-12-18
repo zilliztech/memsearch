@@ -51,6 +51,7 @@
     }
   },
   "dependencies": {
+    "@deepseek-ai/schemastery": "^3.19.0",
     "cross-spawn": "^7.0.6"
   },
   "peerDependencies": {
