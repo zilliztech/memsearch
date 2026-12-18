@@ -229,6 +229,17 @@ through the DSH logger.
   native `skill` tool) that performs search → expand → transcript drill-down
   and returns a curated summary. Its search collection is derived from the
   current working directory when the skill is loaded.
+- **Recall tools** — when the DSH build exposes a tool service, the plugin also
+  registers `memsearch_search` and `memsearch_expand`. They run the same
+  queries from the host process — the context that already runs background
+  `memsearch index` — so recall works under confined (`workspace-write` or
+  `read-only`) shells, where an in-shell CLI call cannot open the single-process
+  Milvus Lite store. Each search waits (bounded) for pending background index
+  runs first, so memory captured this turn is searchable immediately, and
+  concurrent tool calls are serialized so they never contend for the store
+  lock. On hosts without a tool service the skill-only path is kept unchanged;
+  set `recallToolEnabled: false` in the profile patch to disable the tools and
+  the tool-focused recall hint.
 - **Maintenance** — runs the shared maintenance runner (PROJECT.md / USER.md
   upkeep and memory-to-skill distillation), triggered on `session/disposed`
   plus a 6-hourly fallback timer. Each task is a due-state machine: it runs at

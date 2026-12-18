@@ -24,6 +24,11 @@
         #   summarizeEnabled (bool, default true) — summarize turns before writing
         #   summarizeTimeoutMs (integer, default 30000) — per-turn timeout in ms
         #       1–2147483647; e.g. 120000 for slower models. Invalid values use the default.
+        #   recallToolEnabled (bool, default true) — register host-side recall
+        #       tools (memsearch_search / memsearch_expand) when the DSH build
+        #       exposes a tool service. They run memsearch from the host process,
+        #       so recall works under confined shells; false keeps the
+        #       skill-only path.
         #   summarizeMode (string, default 'auto')
         #       -> 'auto'         if [plugins.dsh.summarize] provider is set in
         #                          memsearch config → custom-llm, else
