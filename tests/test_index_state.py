@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 import time
+from datetime import datetime
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -103,6 +105,46 @@ def test_index_state_degraded_preserves_previous_success(tmp_path: Path) -> None
     assert state["last_success_at"] == success_at
     assert state["last_failed_at"]
     assert state["failed_files"] == [{"path": "bad.md", "error": "RuntimeError: broken"}]
+
+
+def test_index_state_timestamps_use_local_time_with_explicit_offset(tmp_path: Path) -> None:
+    state_path = tmp_path / ".memsearch" / ".index-state.json"
+    paths = [tmp_path / ".memsearch" / "memory"]
+
+    def assert_offset_timestamp(value: str) -> None:
+        assert re.search(r"[+-]\d{2}:\d{2}$", value), value
+        parsed = datetime.fromisoformat(value)
+        assert parsed.tzinfo is not None
+        assert parsed.utcoffset() == datetime.now().astimezone().utcoffset()
+
+    record_index_started(state_path, operation="index", paths=paths, collection="c", milvus_uri="lite.db")
+    state = load_index_state(state_path)
+    assert_offset_timestamp(state["updated_at"])
+    assert_offset_timestamp(state["last_started_at"])
+
+    record_index_report(
+        state_path,
+        IndexReport(indexed_chunks=3, total_files=1, indexed_files=1),
+        operation="index",
+        paths=paths,
+        collection="c",
+        milvus_uri="lite.db",
+    )
+    state = load_index_state(state_path)
+    for key in ("updated_at", "last_started_at", "last_completed_at", "last_success_at"):
+        assert_offset_timestamp(state[key])
+
+    record_index_error(
+        state_path,
+        RuntimeError("provider timeout"),
+        operation="index",
+        paths=paths,
+        collection="c",
+        milvus_uri="lite.db",
+    )
+    state = load_index_state(state_path)
+    for key in ("updated_at", "last_started_at", "last_completed_at", "last_failed_at"):
+        assert_offset_timestamp(state[key])
 
 
 def test_index_state_write_failures_are_best_effort(monkeypatch, tmp_path: Path) -> None:

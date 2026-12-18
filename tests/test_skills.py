@@ -2,13 +2,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from memsearch import skills as skills_mod
 from memsearch.config import MemSearchConfig
+
+
+def _assert_offset_timestamp(value: str) -> None:
+    assert re.search(r"[+-]\d{2}:\d{2}$", value), value
+    parsed = datetime.fromisoformat(value)
+    assert parsed.tzinfo is not None
+    assert parsed.utcoffset() == datetime.now().astimezone().utcoffset()
 
 
 def _enable(cfg: MemSearchConfig, *, min_occurrences: int = 3) -> None:
@@ -64,6 +73,11 @@ def test_distill_creates_candidate_and_commits(tmp_path: Path) -> None:
     assert meta["status"] == "candidate"
     assert meta["content_hash"].startswith("gitblob:")
     assert meta["occurrences"] == 3
+    _assert_offset_timestamp(meta["created_at"])
+    _assert_offset_timestamp(meta["updated_at"])
+    state = json.loads((project / ".memsearch" / ".maintenance-state.json").read_text(encoding="utf-8"))
+    _assert_offset_timestamp(state["claude-code.memory_to_skill"]["last_checked_at"])
+    _assert_offset_timestamp(state["claude-code.memory_to_skill"]["last_success_at"])
     listed = skills_mod.list_candidates(project / ".memsearch")
     assert listed[0]["pending_install"] is True
     assert listed[0]["pending_reason"] == "new"
@@ -190,7 +204,8 @@ def test_distill_failure_records_state(tmp_path: Path) -> None:
     state = json.loads((project / ".memsearch" / ".maintenance-state.json").read_text(encoding="utf-8"))
     task_state = state["claude-code.memory_to_skill"]
     assert task_state["last_action"] == "error"
-    assert task_state["last_failed_at"]
+    _assert_offset_timestamp(task_state["last_checked_at"])
+    _assert_offset_timestamp(task_state["last_failed_at"])
     assert task_state["failed_input_digest"].startswith("sha256:")
     assert "native runner failed" in task_state["last_error"]
 
@@ -217,7 +232,8 @@ def test_install_copies_to_paths_and_updates_meta(tmp_path: Path) -> None:
     assert meta["status"] == "installed"
     assert meta["content_hash"].startswith("gitblob:")
     assert meta["installed_hash"] == meta["content_hash"]
-    assert meta["installed_at"]
+    _assert_offset_timestamp(meta["installed_at"])
+    _assert_offset_timestamp(meta["updated_at"])
     assert meta["installed_paths"] == installed
     listed = skills_mod.list_candidates(project / ".memsearch")
     assert listed[0]["pending_install"] is False

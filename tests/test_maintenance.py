@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +23,34 @@ from memsearch.maintenance import (
     run_memory_command,
     run_task_llm,
 )
+
+
+def _assert_offset_timestamp(value: str) -> None:
+    assert re.search(r"[+-]\d{2}:\d{2}$", value), value
+    parsed = datetime.fromisoformat(value)
+    assert parsed.tzinfo is not None
+    assert parsed.utcoffset() == datetime.now().astimezone().utcoffset()
+
+
+def test_is_due_accepts_historical_z_and_offset_timestamps() -> None:
+    cfg = PluginMaintenanceTaskConfig(min_interval_hours=1)
+    now = datetime.now(timezone.utc)
+
+    for timestamp in (
+        (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
+        (now - timedelta(hours=2)).astimezone().isoformat(),
+    ):
+        due, reason = maintenance._is_due(cfg, {"last_success_at": timestamp}, "sha256:new", False)
+        assert due is True, timestamp
+        assert reason == "due"
+
+    for timestamp in (
+        now.isoformat().replace("+00:00", "Z"),
+        now.astimezone().isoformat(),
+    ):
+        due, reason = maintenance._is_due(cfg, {"last_success_at": timestamp}, "sha256:new", False)
+        assert due is False, timestamp
+        assert reason == "not due for 1h"
 
 
 def test_maintenance_routes_gemini_provider_to_tool_runner(tmp_path: Path, monkeypatch) -> None:
@@ -493,6 +523,8 @@ def test_maintenance_replace_writes_output_and_state(tmp_path: Path) -> None:
     state = json.loads((project / ".memsearch" / ".maintenance-state.json").read_text(encoding="utf-8"))
     assert state["codex.project_review"]["last_action"] == "replace"
     assert state["codex.project_review"]["last_input_digest"].startswith("sha256:")
+    _assert_offset_timestamp(state["codex.project_review"]["last_checked_at"])
+    _assert_offset_timestamp(state["codex.project_review"]["last_success_at"])
 
 
 def test_maintenance_failure_records_state(tmp_path: Path) -> None:
@@ -520,7 +552,8 @@ def test_maintenance_failure_records_state(tmp_path: Path) -> None:
     state = json.loads((project / ".memsearch" / ".maintenance-state.json").read_text(encoding="utf-8"))
     task_state = state["codex.project_review"]
     assert task_state["last_action"] == "error"
-    assert task_state["last_failed_at"]
+    _assert_offset_timestamp(task_state["last_checked_at"])
+    _assert_offset_timestamp(task_state["last_failed_at"])
     assert task_state["failed_input_digest"].startswith("sha256:")
     assert "provider timeout" in task_state["last_error"]
 
