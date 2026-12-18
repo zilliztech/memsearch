@@ -165,3 +165,40 @@ def test_should_index_path_matches_directory_scan_behavior(tmp_path: Path):
 def test_ignore_file_names_cannot_escape_index_root(tmp_path: Path):
     with pytest.raises(ValueError, match="without directory components"):
         scan_paths([tmp_path], ignore_files=["../.gitignore"])
+
+
+def test_scan_skips_dangling_symlink(tmp_path: Path):
+    (tmp_path / "keep.md").write_text("# Keep")
+    try:
+        (tmp_path / "broken.md").symlink_to(tmp_path / "missing.md")
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    results = scan_paths([tmp_path])
+
+    assert [f.path.name for f in results] == ["keep.md"]
+
+
+def test_scan_keeps_target_when_symlink_disappears_after_resolution(tmp_path: Path, monkeypatch):
+    target = tmp_path.resolve() / "keep.md"
+    target.write_text("# Keep")
+    links = target.parent / "links"
+    links.mkdir()
+    alias = links / "alias.md"
+    try:
+        alias.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    resolve = Path.resolve
+
+    def resolve_then_unlink(path, *args, **kwargs):
+        resolved = resolve(path, *args, **kwargs)
+        if path == alias:
+            alias.unlink()
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", resolve_then_unlink)
+    results = scan_paths([links, target])
+
+    assert [f.path for f in results] == [target]
