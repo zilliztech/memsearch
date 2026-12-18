@@ -27,7 +27,10 @@ DAILY_LOG = (
 )
 
 
-def test_expand_lines_keeps_the_selected_turn_anchor(tmp_path: Path) -> None:
+def test_expand_lines_keeps_the_selected_turn_anchor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", tmp_path / "no-global.toml")
+
     transcript = Path(__file__).parent / "fixtures/antigravity/transcript.jsonl"
     turns = parse_transcript(transcript)
     journal = tmp_path / "memory.md"
