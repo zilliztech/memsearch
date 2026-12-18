@@ -358,6 +358,7 @@ def test_pi_native_runner_uses_one_shot_pi_command(tmp_path: Path, monkeypatch) 
         captured["env"] = env
         captured["cwd"] = cwd
         captured["timeout"] = timeout
+        captured["input"] = input_text
         return 'Here you go:\n{"action":"none","reason":"ok"}'
 
     monkeypatch.setattr(runner, "run_command", fake_run_command)
@@ -375,8 +376,9 @@ def test_pi_native_runner_uses_one_shot_pi_command(tmp_path: Path, monkeypatch) 
         "--no-context-files",
         "--system-prompt",
         "You are a maintenance task runner. Output only the requested JSON object.",
-        "maintenance prompt",
     ]
+    assert captured["input"] == "maintenance prompt"
+    assert "maintenance prompt" not in captured["cmd"]
     assert captured["env"]["MEMSEARCH_DISABLE"] == "1"  # plugin inert inside the child process
     assert captured["cwd"] == tmp_path
     assert captured["timeout"] == 120
@@ -388,6 +390,7 @@ def test_pi_native_runner_honours_invocation_and_model(tmp_path: Path, monkeypat
 
     def fake_run_command(cmd, *, env, cwd, timeout, input_text=None):
         captured["cmd"] = cmd
+        captured["input"] = input_text
         return '{"action":"none"}'
 
     monkeypatch.setattr(runner, "run_command", fake_run_command)
@@ -398,7 +401,8 @@ def test_pi_native_runner_honours_invocation_and_model(tmp_path: Path, monkeypat
     assert captured["cmd"][:4] == ["node", "/opt/pi/dist/cli.js", "--flag", "-p"]
     assert "--model" in captured["cmd"]
     assert captured["cmd"][captured["cmd"].index("--model") + 1] == "anthropic/claude-haiku-4-5"
-    assert captured["cmd"][-1] == "prompt"
+    assert captured["input"] == "prompt"
+    assert "prompt" not in captured["cmd"]
 
 
 def test_pi_is_a_native_maintenance_platform(tmp_path: Path) -> None:

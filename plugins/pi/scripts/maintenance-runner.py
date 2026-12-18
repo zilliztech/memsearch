@@ -404,10 +404,11 @@ def run_native_provider(ctx, prompt: str) -> str:
         cmd += [
             "--system-prompt",
             "You are a maintenance task runner. Output only the requested JSON object.",
-            prompt,
         ]
         env["MEMSEARCH_DISABLE"] = "1"
-        out = run_command(cmd, env=env, cwd=ctx.project_dir, timeout=120)
+        # `pi -p` reads a piped stdin as the prompt. Keep the (potentially large)
+        # prompt off argv so it cannot hit command-line limits or leak via ps.
+        out = run_command(cmd, env=env, cwd=ctx.project_dir, timeout=120, input_text=prompt)
         return extract_task_json_output(out)
 
     raise RuntimeError(f"Unsupported native maintenance platform {ctx.platform!r}")
