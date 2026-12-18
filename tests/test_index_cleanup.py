@@ -91,6 +91,44 @@ def write_note(path: Path, text: str) -> Path:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["embed", "upsert"])
+async def test_failed_reindex_keeps_previous_chunks_until_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    note = write_note(tmp_path / "note.md", "original")
+    ms, store = make_memsearch([note])
+    source = str(note.resolve())
+    assert await ms.index_file(note) == 1
+    original = store.hashes_by_source(source)
+    write_note(note, "updated")
+
+    def fail(*args):
+        raise TimeoutError("index update timed out")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ms._embedder if failure == "embed" else store, failure, fail)
+        with pytest.raises(TimeoutError, match="index update timed out"):
+            await ms.index_file(note)
+    assert store.hashes_by_source(source) == original
+
+    assert await ms.index_file(note) == 1
+    updated = store.hashes_by_source(source)
+    assert len(updated) == 1
+    assert updated.isdisjoint(original)
+    assert await ms.index_file(note) == 0
+
+
+@pytest.mark.asyncio
+async def test_empty_file_still_removes_previous_chunks(tmp_path: Path) -> None:
+    note = write_note(tmp_path / "note.md", "original")
+    ms, store = make_memsearch([note])
+    assert await ms.index_file(note) == 1
+    write_note(note, "")
+    assert await ms.index_file(note) == 0
+    assert not store.hashes_by_source(str(note.resolve()))
+
+
+@pytest.mark.asyncio
 async def test_file_index_does_not_prune_other_indexed_sources(tmp_path: Path) -> None:
     a = write_note(tmp_path / "a.md", "# A\n\nalpha\n")
     b = write_note(tmp_path / "b.md", "# B\n\nbravo\n")
