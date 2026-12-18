@@ -744,7 +744,7 @@ $ memsearch expand a1b2c3d4e5f6 --json-output
 ### Notes
 
 - **Source file must exist.** The `expand` command reads the original markdown file from disk. If the source file has been moved or deleted, the command will fail with an error.
-- **Anchor parsing.** If the expanded text contains an HTML anchor comment in the format `<!-- session:ID turn:ID transcript:PATH -->`, the command parses it and displays the session, turn, and transcript file information. This connects memory chunks to their original conversation transcripts.
+- **Anchor parsing.** `expand` reads the session, turn, and transcript path from a comment like `<!-- session:ID turn:ID transcript:PATH -->`. With `--lines`, it shows neighboring sections for context but reports an anchor only if it appears within the displayed part of the selected chunk's section.
 - **Workflow: search then expand.** A typical workflow is to `search` first, note the `chunk_hash` from a result, then `expand` it to see more context.
 
 ---
