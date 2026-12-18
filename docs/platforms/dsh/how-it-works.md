@@ -48,6 +48,19 @@ The plugin registers `memory-recall` through DSH's native skill service. The age
 
 The same markdown journal can contain entries produced by Claude Code, Codex, Antigravity, DSH, OpenClaw, OpenCode, and WorkBuddy. Recall is not limited to the platform that wrote a memory.
 
+## Host Memory Tools
+
+When `toolsEnabled` is not `false`, the plugin also registers `memsearch_search` and `memsearch_expand` on the DSH tool registry:
+
+| Tool | Arguments | Renders into the model context |
+|------|-----------|--------------------------------|
+| `memsearch_search` | `query`, optional `limit` | Each hit's heading, `source`, `score`, `chunk_hash`, and chunk body |
+| `memsearch_expand` | `chunk_hash` | Source lines, heading, `chunk_hash`, session anchor, and the full markdown section |
+
+The tools run the MemSearch CLI inside the plugin's host process, so recall keeps working where the agent's shell sandbox cannot open the memory index. They resolve the collection the same way capture does and need a CLI that accepts `--default-collection`; an older CLI disables them at registration instead of failing on every call.
+
+A tool's `render` callback is the only projection of its result into the model context, so it must carry the chunk body rather than a summary count. Each rendering is capped (2000 characters by default) and points at `memsearch_expand` when truncated, keeping the two-step `search → expand` flow able to reach the full section.
+
 ## Summarization
 
 `summarizeMode` selects the capture backend:

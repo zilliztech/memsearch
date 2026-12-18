@@ -53,7 +53,7 @@ const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
 export const name = 'memsearch'
 
 /** Services this plugin needs before `apply()` runs. */
-export const inject = ['agents', 'skills', 'sessionPersistence']
+export const inject = ['agents', 'tools', 'skills', 'sessionPersistence']
 
 const DEFAULT_AGENT_NAME = 'DeepSeek Harness'
 const RECALL_HINT = '[memsearch] Recall available if needed. Use the memory-recall skill when the question could benefit from past sessions, decisions, or work in this project.'
@@ -1202,6 +1202,270 @@ function registerMemoryToSkillSkill(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// Model-facing memory tools
+// ---------------------------------------------------------------------------
+
+const SEARCH_TIMEOUT_MS = 120000
+const EXPAND_TIMEOUT_MS = 60000
+const TOOL_CONTENT_MAX_CHARS = 2000
+
+/**
+ * Run one memsearch CLI command and resolve with its stdout.
+ *
+ * The tools execute in the plugin's host process, not through the shell tool
+ * of the calling agent, so the CLI keeps access to the user's memory index
+ * (its Milvus LOCK file lives outside the workspace the shell sandbox may
+ * write). Rejects with the CLI error, including a hint when the failure is the
+ * known sandbox denial rather than a real CLI fault.
+ * @param memsearchCmd - resolved CLI command array.
+ * @param args - CLI arguments.
+ * @param cwd - project directory the CLI runs in.
+ * @param timeoutMs - hard upper bound for the call.
+ * @returns the raw stdout.
+ */
+function runMemsearchCli(memsearchCmd, args, cwd, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    execCommand(memsearchCmd, args, {
+      cwd,
+      timeout: timeoutMs,
+      maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, MEMSEARCH_NO_WATCH: '1' },
+    }, (error, stdout, stderr) => {
+      if (!error) {
+        resolve(stdout)
+        return
+      }
+      const detail = String(stderr || '')
+      if (/\bLOCK\b/.test(detail) && /Permission denied|Errno 13/i.test(detail)) {
+        reject(new Error(
+          'memsearch could not open its local Milvus index (LOCK file permission denied). ' +
+          'The plugin process cannot write the index directory; check the permissions of the ' +
+          'directory holding milvus.db. Underlying error: ' + error.message,
+        ))
+        return
+      }
+      reject(new Error(error.message))
+    })
+  })
+}
+
+/** Keep one chunk's content bounded; the hash still lets the caller expand it. */
+function boundedContent(content) {
+  const text = typeof content === 'string' ? content : ''
+  return text.length > TOOL_CONTENT_MAX_CHARS
+    ? `${text.slice(0, TOOL_CONTENT_MAX_CHARS)}\n… [truncated; use memsearch_expand with chunk_hash for the full section]`
+    : text
+}
+
+/** Parse a `--json-output` payload, blaming the CLI when it is not JSON. */
+function parseCliJson(stdout, command) {
+  try {
+    return JSON.parse(stdout)
+  } catch {
+    throw new Error(`memsearch ${command} returned unparseable JSON: ${String(stdout).slice(0, 300)}`)
+  }
+}
+
+/**
+ * Register the model-facing `memsearch_search` and `memsearch_expand` tools.
+ *
+ * The memory-recall skill reaches the same CLI through the shell; these tools
+ * expose it as first-class tools so recall does not depend on shell access to
+ * the index. A profile-installed plugin cannot import the first-party
+ * `defineTool` helper from `@deepseek-ai/dsh-tools` (only `@deepseek-ai/cordis`
+ * and `@deepseek-ai/schemastery` resolve from a profile), so the definitions
+ * use the registry-ready shape `ctx.tools.register` accepts directly: raw JSON
+ * Schema for `parameters` and `output.schema`, plus a `render` callback.
+ * @param ctx - the Cordis plugin context.
+ * @param options - resolved CLI command, collection resolver, Milvus flag source.
+ * @returns when the tools are registered.
+ */
+function registerMemoryTools(ctx, options) {
+  const { memsearchCmd, resolveCollection, milvusUri } = options
+  if (!ctx.tools?.register) {
+    ctx.logger?.debug?.('[memsearch] host has no tools service; memory tools not registered')
+    return
+  }
+
+  const toolContext = (exec) => {
+    const projectDir = projectDirFor(exec.agent?.session)
+    return { projectDir, collection: resolveCollection(projectDir) }
+  }
+
+  ctx.tools.register({
+    name: 'memsearch_search',
+    description:
+      'Search persistent memory (daily notes and decisions from past sessions across agents) ' +
+      'for context relevant to the current task. Results are markdown chunks with a source file, ' +
+      'heading, score and chunk_hash; expand a promising chunk with memsearch_expand. ' +
+      'The index is refreshed from the memory files as turns are captured, so a very recent ' +
+      'entry may lag the markdown source.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        query: {
+          type: 'string',
+          description: 'A concise natural-language description of what to recall.',
+        },
+        top_k: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 20,
+          description: 'Number of results to return, 1-20. Defaults to 5.',
+        },
+      },
+      required: ['query'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          collection: { type: 'string' },
+          results: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                content: { type: 'string' },
+                source: { type: 'string' },
+                heading: { type: 'string' },
+                score: { type: 'number' },
+                chunk_hash: { type: 'string' },
+              },
+              required: ['content', 'source', 'heading', 'score', 'chunk_hash'],
+            },
+          },
+        },
+        required: ['collection', 'results'],
+      },
+      // The render callback is the only projection of the tool result into the
+      // model's context (the structured value stays host-side), so the chunks
+      // themselves — not just a count — must be rendered here.
+      render: (_args, value) => {
+        if (value.results.length === 0) return [{ type: 'text', text: 'No matching memory found.' }]
+        const sections = value.results.map((row, index) => [
+          `### ${index + 1}. ${row.heading || '(no heading)'}`,
+          `source: ${row.source}`,
+          `score: ${Number(row.score).toFixed(3)} · chunk_hash: ${row.chunk_hash}`,
+          '',
+          row.content,
+        ].join('\n'))
+        return [{
+          type: 'text',
+          text: `Found ${value.results.length} memory chunk(s) in ${value.collection}.\n\n${sections.join('\n\n')}`,
+        }]
+      },
+    },
+    async execute(args, exec) {
+      const { projectDir, collection } = toolContext(exec)
+      const topK = Math.min(Math.max(Number.isInteger(args.top_k) ? args.top_k : 5, 1), 20)
+      const stdout = await runMemsearchCli(memsearchCmd, [
+        'search', String(args.query),
+        '--top-k', String(topK),
+        '--json-output',
+        ...embeddingFlag(projectDir),
+        ...milvusUriFlag(milvusUri),
+        '--default-collection', collection,
+      ], projectDir, SEARCH_TIMEOUT_MS)
+      const rows = parseCliJson(stdout, 'search')
+      if (!Array.isArray(rows)) throw new Error('memsearch search returned an unexpected payload')
+      return {
+        collection,
+        results: rows.map((row) => ({
+          content: boundedContent(row.content),
+          source: String(row.source ?? ''),
+          heading: String(row.heading ?? ''),
+          score: Number(row.score ?? 0),
+          chunk_hash: String(row.chunk_hash ?? ''),
+        })),
+      }
+    },
+    presentCall: args => ({ card: 'generic', title: 'Search memory', kind: 'other', rawInput: args }),
+  })
+
+  ctx.tools.register({
+    name: 'memsearch_expand',
+    description:
+      'Expand one memory chunk returned by memsearch_search into its full markdown section, ' +
+      'including the chunk lines and the surrounding heading section.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        chunk_hash: {
+          type: 'string',
+          description: 'The chunk_hash value from a memsearch_search result.',
+        },
+      },
+      required: ['chunk_hash'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          chunk_hash: { type: 'string' },
+          source: { type: 'string' },
+          heading: { type: 'string' },
+          start_line: { type: 'integer' },
+          end_line: { type: 'integer' },
+          content: { type: 'string' },
+          anchor: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              session: { type: 'string' },
+              turn: { type: 'string' },
+              transcript: { type: 'string' },
+            },
+            required: ['session', 'turn', 'transcript'],
+          },
+        },
+        required: ['chunk_hash', 'source', 'heading', 'start_line', 'end_line', 'content'],
+      },
+      render: (_args, value) => {
+        const parts = [`${value.source} lines ${value.start_line}-${value.end_line}` +
+          (value.heading ? ` · ${value.heading}` : '') +
+          ` · chunk_hash: ${value.chunk_hash}`]
+        if (value.anchor) {
+          parts.push(`session: ${value.anchor.session} · turn: ${value.anchor.turn} · transcript: ${value.anchor.transcript}`)
+        }
+        parts.push('', value.content)
+        return [{ type: 'text', text: parts.join('\n') }]
+      },
+    },
+    async execute(args, exec) {
+      const { projectDir, collection } = toolContext(exec)
+      const stdout = await runMemsearchCli(memsearchCmd, [
+        'expand', String(args.chunk_hash),
+        '--json-output',
+        ...milvusUriFlag(milvusUri),
+        ...embeddingFlag(projectDir),
+        '--default-collection', collection,
+      ], projectDir, EXPAND_TIMEOUT_MS)
+      const row = parseCliJson(stdout, 'expand')
+      return {
+        chunk_hash: String(row.chunk_hash ?? args.chunk_hash),
+        source: String(row.source ?? ''),
+        heading: String(row.heading ?? ''),
+        start_line: Number(row.start_line ?? 0),
+        end_line: Number(row.end_line ?? 0),
+        content: String(row.content ?? ''),
+        ...(row.anchor ? { anchor: {
+          session: String(row.anchor.session ?? ''),
+          turn: String(row.anchor.turn ?? ''),
+          transcript: String(row.anchor.transcript ?? ''),
+        } } : {}),
+      }
+    },
+    presentCall: args => ({ card: 'generic', title: 'Expand memory chunk', kind: 'other', rawInput: args }),
+  })
+}
+
+// ---------------------------------------------------------------------------
 // Plugin entry
 // ---------------------------------------------------------------------------
 
@@ -1210,7 +1474,7 @@ function registerMemoryToSkillSkill(ctx) {
  * @param ctx - the Cordis plugin context.
  * @param config - resolved patch config (see cordis.patch.yml).
  */
-export function apply(ctx, config = {}) {
+export async function apply(ctx, config = {}) {
   // Recursion guard: when DSH booted this plugin as the summarizer's own
   // headless sub-agent (`summarizeMode: dsh-headless` sets this flag), stay
   // inert — no capture, no injection, no skill. Otherwise the summarizer's
@@ -1285,6 +1549,15 @@ export function apply(ctx, config = {}) {
   // --- Config + distillation skills (always available) ---
   registerMemoryConfigSkill(ctx)
   registerMemoryToSkillSkill(ctx)
+
+  // --- Host-side memory tools (search/expand without the shell sandbox) ---
+  if (config.toolsEnabled !== false) {
+    try {
+      registerMemoryTools(ctx, { memsearchCmd, resolveCollection, milvusUri: opts.milvusUri })
+    } catch (error) {
+      ctx.logger?.warn?.(`[memsearch] memory tools not registered: ${error.message}`)
+    }
+  }
 
   // --- Pre-step recall hint: the agent decides when to search ---
   ctx.on(
