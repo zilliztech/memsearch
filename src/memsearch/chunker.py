@@ -207,6 +207,13 @@ def _split_large_section(
             current_lines.pop()
             content = "\n".join(current_lines).strip()
             _emit_bounded(content, base_line + current_start + 1, base_line + i)
+            # A full line leaves no space for overlap. Carrying it forward
+            # would split and index it again when the following line arrives.
+            if len(line) >= max_size:
+                _emit_bounded(line, base_line + i + 1, base_line + i + 1)
+                current_lines = []
+                current_start = i + 1
+                continue
             overlap_start = max(0, len(current_lines) - overlap)
             current_lines = current_lines[overlap_start:]
             current_lines.append(line)  # re-add the rolled-back line
