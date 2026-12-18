@@ -30,6 +30,11 @@ To route summarization through a memsearch-managed API provider, define
 `[llm.providers.<name>]` and set `plugins.<platform>.summarize.provider` to that
 name. These plugin settings do not fall back to `llm.model`.
 
+**Also available in this fork:** the [GitHub Copilot CLI plugin](copilot-cli.md)
+saves visible turn excerpts instead of calling a summarizer, and indexes on
+recall instead of starting a background watcher. It uses the same project
+collection as the plugins above.
+
 ---
 
 ## Shared Architecture
@@ -103,6 +108,7 @@ All plugins write standard markdown and derive collection names from the project
 |----------|---------------------|
 | Primary Claude Code user | [Claude Code plugin](claude-code/index.md) -- most mature, marketplace install |
 | Codex user | [Codex plugin](codex/index.md) -- shell hooks, similar to Claude Code |
+| GitHub Copilot CLI user | [Copilot CLI plugin](copilot-cli.md) -- automatic turn capture and skill-based recall |
 | Antigravity user | [Antigravity plugin](antigravity/index.md) — native hooks and skills |
 | DeepSeek Harness user | [DSH plugin](dsh/index.md) -- native lifecycle events, skill recall, and web memory browser |
 | OpenClaw agent development | [OpenClaw plugin](openclaw/index.md) -- native TS integration, multi-agent isolation |
