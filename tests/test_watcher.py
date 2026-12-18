@@ -455,6 +455,9 @@ class _RecordingStore:
     def delete_by_source(self, source: str) -> None:
         self.by_source.pop(source, None)
 
+    def maybe_auto_compact(self) -> None:
+        return None
+
 
 class _FakeEmbedder:
     model_name = "fake"

@@ -1,5 +1,6 @@
 """Tests for the Milvus store."""
 
+import sqlite3
 import subprocess
 import sys
 import time
@@ -8,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from memsearch.store import MilvusStore, _local_open_error_message
+from memsearch.store import MilvusStore, StorageReclaimError, _local_open_error_message
 
 
 @pytest.fixture
@@ -554,3 +555,200 @@ def test_concurrent_open_is_not_reported_as_incompatibility(tmp_path: Path):
     finally:
         holder.kill()
         holder.wait(timeout=30)
+
+
+# -- stats / storage reclamation (issue #782) --
+
+
+def _big_chunk(chunk_hash: str, source: str = "test.md", line: int = 1) -> dict:
+    return {
+        "embedding": [1.0, 0.0, 0.0, 0.0],
+        "content": "Some content " + "x" * 2000,
+        "source": source,
+        "heading": "",
+        "chunk_hash": chunk_hash,
+        "heading_level": 0,
+        "start_line": line,
+        "end_line": line + 1,
+    }
+
+
+def test_stats_reports_live_rows_after_deletes(store: MilvusStore):
+    store.upsert([_big_chunk("s1"), _big_chunk("s2"), _big_chunk("s3")])
+    store.delete_by_hashes(["s1"])
+
+    stats = store.stats()
+
+    assert stats.live_rows == 2
+    # Milvus Lite metadata already excludes deleted rows.
+    assert stats.total_rows == 2
+    assert stats.pending_reclaim_rows == 0
+
+
+def test_delete_counter_tracks_deleted_rows(store: MilvusStore):
+    assert store._deletes_since_compaction == 0
+    store.delete_by_hashes([])
+    assert store._deletes_since_compaction == 0
+    store.delete_by_hashes(["d1", "d2"])
+    assert store._deletes_since_compaction == 2
+
+    store.upsert([_big_chunk("a1", source="a.md"), _big_chunk("a2", source="a.md")])
+    store.delete_by_source("a.md")
+    assert store._deletes_since_compaction == 4
+
+
+def test_maybe_auto_compact_triggers_at_threshold(store: MilvusStore, monkeypatch: pytest.MonkeyPatch):
+    store._auto_compact_after = 3
+    calls: list[dict] = []
+    monkeypatch.setattr(store, "reclaim_storage", lambda **kwargs: calls.append(kwargs) or {"mode": "x"})
+
+    store.delete_by_hashes(["a", "b"])
+    assert store.maybe_auto_compact() is None
+    assert calls == []
+
+    store.delete_by_hashes(["c"])
+    result = store.maybe_auto_compact()
+    assert result == {"mode": "x"}
+    assert len(calls) == 1
+    assert store._deletes_since_compaction == 0
+
+    assert store.maybe_auto_compact() is None
+    assert len(calls) == 1
+
+
+def test_maybe_auto_compact_disabled_when_zero(store: MilvusStore, monkeypatch: pytest.MonkeyPatch):
+    store._auto_compact_after = 0
+    calls: list[dict] = []
+    monkeypatch.setattr(store, "reclaim_storage", lambda **kwargs: calls.append(kwargs))
+    store.delete_by_hashes(["a"] * 50)
+    assert store.maybe_auto_compact() is None
+    assert calls == []
+
+
+def test_maybe_auto_compact_failure_is_contained(store: MilvusStore, monkeypatch: pytest.MonkeyPatch):
+    from memsearch.store import StorageReclaimError
+
+    store._auto_compact_after = 1
+
+    def boom(**_kwargs):
+        raise StorageReclaimError("busy")
+
+    monkeypatch.setattr(store, "reclaim_storage", boom)
+    store.delete_by_hashes(["a"])
+    store.maybe_auto_compact()  # must not raise
+    # counter stays at the threshold so a later crossing retries
+    assert store._deletes_since_compaction == 1
+
+    calls: list[dict] = []
+    monkeypatch.setattr(store, "reclaim_storage", lambda **kwargs: calls.append(kwargs))
+    store.delete_by_hashes(["b"])
+    store.maybe_auto_compact()
+    assert len(calls) == 1
+    assert store._deletes_since_compaction == 0
+
+
+def test_reclaim_storage_vacuum_reclaims_and_keeps_data(tmp_path: Path):
+    db = tmp_path / "vac.db"
+    s = MilvusStore(uri=str(db), dimension=4, _create_if_missing=True)
+    try:
+        s.upsert([_big_chunk(f"r{i}") for i in range(400)])
+        s._connected_client().flush(s._collection)
+        s.delete_by_hashes([f"r{i}" for i in range(350)])
+        s._connected_client().flush(s._collection)
+        # Milvus Lite applies flushed deletes to its storage asynchronously.
+        time.sleep(2.0)
+
+        result = s.reclaim_storage()
+        assert result["mode"] == "sqlite_vacuum"
+        assert result["reclaimed_bytes"] > 0
+        assert result["size_after"] < result["size_before"]
+
+        # the store must be usable again after the embedded server restart
+        stats = s.stats()
+        assert stats.live_rows == 50
+        s.upsert([_big_chunk("r400", line=900)])
+        assert s.stats().live_rows == 51
+        results = s.search([1.0, 0.0, 0.0, 0.0], top_k=3)
+        assert len(results) >= 1
+    finally:
+        s.close()
+
+
+def test_reclaim_storage_busy_database_raises_and_recovers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+
+    db = tmp_path / "busy.db"
+    s = MilvusStore(uri=str(db), dimension=4, _create_if_missing=True)
+    try:
+        s.upsert([_big_chunk("k1")])
+
+        real_connect = sqlite3.connect
+
+        class FailingConn:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def execute(self, sql, *args):
+                if "VACUUM" in sql:
+                    raise sqlite3.OperationalError("database is locked")
+                return self._conn.execute(sql, *args)
+
+            def close(self):
+                self._conn.close()
+
+        def fake_connect(*args, **kwargs):
+            return FailingConn(real_connect(*args, **kwargs))
+
+        monkeypatch.setattr("memsearch.store.sqlite3.connect", fake_connect)
+        with pytest.raises(StorageReclaimError, match="Could not rebuild the local database"):
+            s.reclaim_storage()
+
+        # recovery: the store reconnects and stays usable
+        assert s.stats().live_rows == 1
+    finally:
+        s.close()
+        monkeypatch.undo()
+
+
+def test_reclaim_storage_skips_non_sqlite_file(store: MilvusStore, tmp_path: Path):
+    garbage = tmp_path / "notadb"
+    garbage.write_bytes(b"definitely not sqlite" * 10)
+    store._resolved_uri = str(garbage)
+    result = store.reclaim_storage()
+    assert result["mode"] == "sqlite_vacuum"
+    assert result["skipped"] == "not a SQLite database file"
+
+
+def test_compact_remote_flushes_then_compacts(monkeypatch: pytest.MonkeyPatch):
+    from unittest.mock import Mock
+
+    client = Mock()
+    client.compact.return_value = 42
+    client.get_compaction_state.return_value = "Completed"
+    monkeypatch.setattr("pymilvus.MilvusClient", lambda **_kwargs: client)
+    s = MilvusStore(uri="http://milvus.invalid:19530", dimension=None)
+    try:
+        assert s._collection_exists  # mocked client reports the collection
+
+        result = s.reclaim_storage(wait=True, timeout=5)
+
+        assert result == {"mode": "milvus_compaction", "job_id": 42, "state": "Completed"}
+        client.flush.assert_called_once_with(s._collection)
+        client.compact.assert_called_once_with(s._collection)
+        client.get_compaction_state.assert_called_with(42)
+    finally:
+        s._client = None
+
+
+def test_compact_remote_without_wait_skips_polling(monkeypatch: pytest.MonkeyPatch):
+    from unittest.mock import Mock
+
+    client = Mock()
+    client.compact.return_value = 7
+    monkeypatch.setattr("pymilvus.MilvusClient", lambda **_kwargs: client)
+    s = MilvusStore(uri="http://milvus.invalid:19530", dimension=None)
+    try:
+        result = s.reclaim_storage(wait=False)
+        assert result == {"mode": "milvus_compaction", "job_id": 7, "state": None}
+        client.get_compaction_state.assert_not_called()
+    finally:
+        s._client = None

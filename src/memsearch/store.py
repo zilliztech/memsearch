@@ -5,6 +5,9 @@ from __future__ import annotations
 import importlib.metadata
 import logging
 import operator
+import sqlite3
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -19,6 +22,33 @@ class CollectionNotFoundError(RuntimeError):
             f"Collection '{collection}' does not exist at '{uri}'. "
             "Run 'memsearch index <path> ...' to create it, or verify --collection and --milvus-uri."
         )
+
+
+class CompactionUnsupportedError(RuntimeError):
+    """Raised when the connected backend cannot run server-side compaction."""
+
+
+class StorageReclaimError(RuntimeError):
+    """Raised when storage reclamation could not complete (e.g. database busy)."""
+
+
+@dataclass(frozen=True)
+class StoreStats:
+    """Row counts split by deletion visibility.
+
+    ``live_rows`` counts rows visible to queries (deleted rows excluded).
+    ``total_rows`` is the raw collection row count; on Milvus Server it can
+    exceed ``live_rows`` until compaction physically removes deleted rows,
+    while Milvus Lite reports live rows in both.
+    """
+
+    live_rows: int
+    total_rows: int
+
+    @property
+    def pending_reclaim_rows(self) -> int:
+        """Deleted rows still occupying storage, awaiting compaction."""
+        return max(self.total_rows - self.live_rows, 0)
 
 
 def _escape_filter_value(value: str) -> str:
@@ -45,6 +75,39 @@ def _non_negative_integer(value: Any) -> int:
     if result < 0:
         raise ValueError("row counts must be non-negative")
     return result
+
+
+def _metadata_row_count(client: Any, collection: str) -> int:
+    """Raw collection row count from metadata; may include deleted rows."""
+    stats = client.get_collection_stats(collection)
+    try:
+        return _non_negative_integer(stats["row_count"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            f"Milvus returned an invalid metadata count for collection '{collection}': {stats!r}"
+        ) from exc
+
+
+def _count_live_rows(client: Any, collection: str) -> int:
+    """Rows visible to queries (deleted rows excluded) via a ``count(*)`` aggregate."""
+    results = client.query(
+        collection_name=collection,
+        filter="",
+        output_fields=["count(*)"],
+        consistency_level="Strong",
+    )
+    if not isinstance(results, list) or len(results) != 1:
+        raise RuntimeError(
+            f"Milvus returned an invalid count response for collection '{collection}': {results!r}; "
+            "expected exactly one aggregate row"
+        )
+
+    try:
+        return _non_negative_integer(results[0]["count(*)"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            f"Milvus returned an invalid count response for collection '{collection}': {results!r}"
+        ) from exc
 
 
 def _local_open_error_message(exc: Exception, resolved: str, major: int | None) -> str:
@@ -91,6 +154,7 @@ class MilvusStore:
         collection: str = DEFAULT_COLLECTION,
         dimension: int | None = 1536,
         description: str = "",
+        auto_compact_after: int = 0,
         _create_if_missing: bool = False,
     ) -> None:
         is_local = not uri.startswith(("http", "tcp", "unix:"))
@@ -105,6 +169,8 @@ class MilvusStore:
         self._dimension = dimension
         self._description = description
         self._collection_exists = False
+        self._auto_compact_after = max(int(auto_compact_after), 0)
+        self._deletes_since_compaction = 0
 
         may_create = _create_if_missing and dimension is not None
         if may_create or not is_local or Path(resolved).exists():
@@ -300,35 +366,9 @@ class MilvusStore:
         """Return whether no sealed or growing rows exist in the collection."""
         self._require_collection()
         client = self._connected_client()
-        stats = client.get_collection_stats(self._collection)
-        try:
-            metadata_count = _non_negative_integer(stats["row_count"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError(
-                f"Milvus returned an invalid metadata count for collection '{self._collection}': {stats!r}"
-            ) from exc
-        if metadata_count > 0:
+        if _metadata_row_count(client, self._collection) > 0:
             return False
-
-        results = client.query(
-            collection_name=self._collection,
-            filter="",
-            output_fields=["count(*)"],
-            consistency_level="Strong",
-        )
-        if not isinstance(results, list) or len(results) != 1:
-            raise RuntimeError(
-                f"Milvus returned an invalid count response for collection '{self._collection}': {results!r}; "
-                "expected exactly one aggregate row"
-            )
-
-        try:
-            row_count = _non_negative_integer(results[0]["count(*)"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError(
-                f"Milvus returned an invalid count response for collection '{self._collection}': {results!r}"
-            ) from exc
-        return row_count == 0
+        return _count_live_rows(client, self._collection) == 0
 
     _QUERY_FIELDS: ClassVar[list[str]] = [
         "content",
@@ -375,10 +415,12 @@ class MilvusStore:
         """Delete all chunks from a given source file."""
         self._require_collection()
         escaped = _escape_filter_value(source)
+        deleted = len(self.hashes_by_source(source))
         self._connected_client().delete(
             collection_name=self._collection,
             filter=f'source == "{escaped}"',
         )
+        self._note_deletes(deleted)
 
     def delete_by_hashes(self, hashes: list[str]) -> None:
         """Delete chunks by their content hashes (primary keys)."""
@@ -389,12 +431,162 @@ class MilvusStore:
             collection_name=self._collection,
             ids=hashes,
         )
+        self._note_deletes(len(hashes))
 
     def count(self) -> int:
         """Return the metadata row count, which may lag on Milvus Server."""
         self._require_collection()
-        stats = self._connected_client().get_collection_stats(self._collection)
-        return stats.get("row_count", 0)
+        return _metadata_row_count(self._connected_client(), self._collection)
+
+    def stats(self) -> StoreStats:
+        """Row counts split by deletion visibility.
+
+        ``live_rows`` counts rows visible to queries (deleted rows excluded);
+        ``total_rows`` is the raw metadata count, which on Milvus Server can
+        include rows already deleted but not yet removed by compaction.
+        """
+        self._require_collection()
+        client = self._connected_client()
+        live = _count_live_rows(client, self._collection)
+        total = _metadata_row_count(client, self._collection)
+        return StoreStats(live_rows=live, total_rows=total)
+
+    @property
+    def local_db_path(self) -> Path | None:
+        """File path of the local Milvus Lite database, or None for a remote URI."""
+        return Path(self._resolved_uri) if self._is_lite else None
+
+    def reclaim_storage(self, *, wait: bool = True, timeout: float = 120.0) -> dict[str, Any]:
+        """Reclaim storage occupied by deleted rows.
+
+        Milvus Lite implements no compaction RPC: deleted rows stay in the
+        SQLite database file as free pages and the file never shrinks on its
+        own. Reclamation there stops the embedded server, rebuilds the file
+        with SQLite VACUUM, and reconnects. Remote Milvus (Server, Zilliz
+        Cloud) instead flushes the collection and lets the server compact
+        sealed segments.
+
+        Returns a dict describing the backend result:
+
+        - Milvus Lite: ``{"mode": "sqlite_vacuum", "size_before"/"size_after"/
+          "reclaimed_bytes"}``
+        - Remote Milvus: ``{"mode": "milvus_compaction", "job_id", "state"}``
+
+        Raises ``StorageReclaimError`` when the local database cannot be
+        rebuilt (e.g. another process holds it open); Milvus errors propagate
+        for remote backends.
+        """
+        if self._is_lite:
+            return self._vacuum_local()
+        return self._compact_remote(wait=wait, timeout=timeout)
+
+    def _vacuum_local(self) -> dict[str, Any]:
+        """Rebuild the local SQLite database file to release free pages."""
+        path = self.local_db_path
+        assert path is not None  # only called on the Milvus Lite branch
+        result: dict[str, Any] = {"mode": "sqlite_vacuum", "reclaimed_bytes": 0}
+        if not path.exists() or path.is_dir():
+            result["skipped"] = "no local database file"
+            return result
+        if path.read_bytes()[:16] != b"SQLite format 3\x00":
+            result["skipped"] = "not a SQLite database file"
+            return result
+
+        result["size_before"] = path.stat().st_size
+        self._release_local_server()
+        try:
+            conn = sqlite3.connect(str(path))
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute("VACUUM")
+            finally:
+                conn.close()
+        except sqlite3.OperationalError as exc:
+            self._reopen()
+            raise StorageReclaimError(
+                f"Could not rebuild the local database at {path}: {exc}. "
+                "Another process may still have it open; close other memsearch "
+                "processes using this URI and retry."
+            ) from exc
+        result["size_after"] = path.stat().st_size
+        result["reclaimed_bytes"] = result["size_before"] - result["size_after"]
+        self._reopen()
+        return result
+
+    def _compact_remote(self, *, wait: bool, timeout: float) -> dict[str, Any]:
+        """Flush and compact the collection on a remote Milvus server."""
+        client = self._connected_client()
+        client.flush(self._collection)
+        job_id = client.compact(self._collection)
+        state: str | None = None
+        if wait and job_id is not None:
+            deadline = time.monotonic() + timeout
+            while state != "Completed" and time.monotonic() < deadline:
+                time.sleep(1.0)
+                state = client.get_compaction_state(job_id)
+        return {"mode": "milvus_compaction", "job_id": job_id, "state": state}
+
+    def _release_local_server(self) -> None:
+        """Close the client and stop the embedded Milvus Lite server.
+
+        Milvus Lite: releasing the server process frees the db file lock.
+        Without this, the milvus_lite subprocess outlives the parent and
+        blocks subsequent CLI invocations from opening the same .db file.
+        """
+        if self._client is not None:
+            self._client.close()
+        if self._is_lite:
+            try:
+                from milvus_lite.server_manager import server_manager_instance
+
+                server_manager_instance.release_server(self._resolved_uri)
+            except Exception:
+                pass
+        self._client = None
+        self._collection_exists = False
+
+    def _reopen(self) -> None:
+        """Reconnect after ``_release_local_server`` (no collection creation)."""
+        self._connect(create_local_storage=False)
+        self._ensure_collection(create_if_missing=False)
+
+    def maybe_auto_compact(self) -> dict[str, Any] | None:
+        """Run storage reclamation once the delete counter crosses the threshold.
+
+        Delete paths only accumulate the counter (``_note_deletes``); the
+        caller — ``MemSearch`` at the end of each indexing/watch run — decides
+        when to check, so one run's full delete churn is reclaimed at once
+        instead of fragmenting across mid-run compactions.
+
+        Returns the ``reclaim_storage`` result, or None when the threshold
+        (``auto_compact_after``, 0 = disabled) has not been reached. Failures
+        are logged and retried after the next threshold crossing; they never
+        propagate into indexing.
+        """
+        if self._auto_compact_after <= 0 or self._deletes_since_compaction < self._auto_compact_after:
+            return None
+        self._deletes_since_compaction = 0
+        try:
+            result = self.reclaim_storage(wait=False)
+            logger.info(
+                "Reclaimed storage after %d deleted rows: %s",
+                self._auto_compact_after,
+                result,
+            )
+            return result
+        except Exception:
+            self._deletes_since_compaction = self._auto_compact_after
+            logger.warning(
+                "Automatic storage reclamation failed; will retry after another %d deletes",
+                self._auto_compact_after,
+                exc_info=True,
+            )
+            return None
+
+    def _note_deletes(self, count: int) -> None:
+        """Accumulate deleted rows for the automatic reclamation threshold."""
+        if count > 0:
+            self._deletes_since_compaction += count
 
     def drop(self) -> None:
         """Drop the entire collection."""
@@ -405,17 +597,7 @@ class MilvusStore:
     def close(self) -> None:
         if self._client is None:
             return
-        self._client.close()
-        # Milvus Lite: release the server process to free the db file lock.
-        # Without this, the milvus_lite subprocess outlives the parent and
-        # blocks subsequent CLI invocations from opening the same .db file.
-        if self._is_lite:
-            try:
-                from milvus_lite.server_manager import server_manager_instance
-
-                server_manager_instance.release_server(self._resolved_uri)
-            except Exception:
-                pass
+        self._release_local_server()
 
     def __enter__(self) -> MilvusStore:
         return self

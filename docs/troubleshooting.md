@@ -127,6 +127,15 @@ On remote Milvus Server / Zilliz Cloud, `stats` may lag immediately after upsert
 
 Search results are still the better source of truth for "is my content searchable right now?"
 
+## The index database file keeps growing after deletions
+
+Deleted chunks stay in the collection's storage until compaction. On the
+default local Milvus Lite database the `.db` file never shrinks on its own.
+Run `memsearch vacuum` to rebuild the file (data is preserved), or rely on
+automatic reclamation via `milvus.auto_compact_after` (default: every 10000
+deleted rows). Use `memsearch stats` to see live chunks, rows still pending
+compaction, and the current database file size.
+
 ## First local model download is slow
 
 Local embedding setups such as ONNX may need to download model artifacts on first use. That initial run can feel slow compared with later runs.

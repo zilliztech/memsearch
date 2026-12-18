@@ -68,6 +68,7 @@ class MemSearch:
         milvus_uri: str = "~/.memsearch/milvus.db",
         milvus_token: str | None = None,
         collection: str = "memsearch_chunks",
+        milvus_auto_compact_after: int = 0,
         description: str = "",
         max_chunk_size: int = 1500,
         overlap_lines: int = 2,
@@ -93,6 +94,7 @@ class MemSearch:
             collection=collection,
             dimension=self._embedder.dimension,
             description=description,
+            auto_compact_after=milvus_auto_compact_after,
             _create_if_missing=False,
         )
         self._reranker_model = reranker_model
@@ -150,6 +152,12 @@ class MemSearch:
             )
         else:
             logger.info("Indexed %d chunks from %d files", total, len(files))
+
+        # Reclaim storage for this run's deleted chunks once, after all
+        # deletions have been applied (issue #782). Failures are contained
+        # inside the store.
+        self._store.maybe_auto_compact()
+
         return IndexReport(
             indexed_chunks=total,
             total_files=len(files),

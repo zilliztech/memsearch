@@ -24,6 +24,7 @@ Commands:
   search      Search indexed memory for QUERY.
   stats       Show statistics about the index.
   transcript  View original conversation turns from a JSONL transcript.
+  vacuum      Reclaim storage occupied by deleted chunks.
   watch       Watch PATHS for markdown changes and auto-index.
 ```
 
@@ -38,7 +39,8 @@ Commands:
 | `memsearch compact` | Compress indexed chunks into an LLM-generated summary |
 | `memsearch expand` | Progressive disclosure L2: show full section around a chunk 🔌 |
 | `memsearch transcript` | Progressive disclosure L3: view turns from a JSONL transcript 🔌 |
-| `memsearch stats` | Display index statistics (total chunk count) |
+| `memsearch stats` | Display index statistics (chunk count, pending deletions, database size) |
+| `memsearch vacuum` | Reclaim storage occupied by deleted chunks (SQLite VACUUM / Milvus compaction) |
 | `memsearch reset` | Drop all indexed data from the Milvus collection |
 
 > 🔌 Commands marked with 🔌 are designed for the [platform plugins](platforms/index.md)' progressive disclosure workflow, but work as standalone CLI tools too.
@@ -325,6 +327,7 @@ provider = "openai"
 | `milvus.uri` | string | `~/.memsearch/milvus.db` | Milvus connection URI |
 | `milvus.token` | string | `""` | Auth token for Milvus Server / Zilliz Cloud |
 | `milvus.collection` | string | `memsearch_chunks` | Collection name |
+| `milvus.auto_compact_after` | int | `10000` | Reclaim storage after this many deleted rows during indexing/watching (0 disables); see `memsearch vacuum` |
 | `embedding.provider` | string | `openai` | Embedding provider name |
 | `embedding.model` | string | `""` | Override embedding model (empty = provider default) |
 | `embedding.batch_size` | int | `0` | Embedding batch size (0 = provider default) |
@@ -829,18 +832,67 @@ Show statistics about the current index, including the total number of stored ch
 ```bash
 $ memsearch stats
 Total indexed chunks: 142
+Index database file: /home/user/.memsearch/milvus.db (18.2 MB)
 ```
 
-Check stats for a specific collection on a remote server:
+`Total indexed chunks` counts rows visible to queries, i.e. chunks that search can actually return. Deleted chunks that still occupy storage are reported separately:
 
 ```bash
 $ memsearch stats --milvus-uri http://localhost:19530 --collection my_project
 Total indexed chunks: 87
+Deleted rows pending compaction: 12 (collection metadata holds 99 rows); run 'memsearch vacuum' to reclaim
 ```
 
 ### Notes
 
 - **Stats may lag on remote Milvus Server.** The `get_collection_stats()` API on a remote Milvus Server may return stale counts immediately after an upsert. Stats are updated after segment flush and compaction. A zero metadata count does not prevent search from checking growing-only collections. Once metadata reports sealed rows, search keeps Milvus's existing hybrid-search consistency, so newly growing rows in a mixed collection may still have a brief visibility delay.
+- **Deleted rows still occupy storage** until compaction runs — see `memsearch vacuum` below and `milvus.auto_compact_after` for automatic reclamation.
+
+---
+
+## `memsearch vacuum`
+
+Reclaim storage occupied by deleted chunks. Deleting chunks never shrinks the storage on its own:
+
+- **Milvus Lite** (the default local `.db`) implements no compaction — deleted rows remain in the SQLite database file as free pages and the file only grows. `vacuum` stops the embedded server, rebuilds the file (SQLite VACUUM), and reopens it. The collection stays intact; only the file size shrinks.
+- **Milvus Server / Zilliz Cloud** support server-side compaction: `vacuum` flushes the collection and triggers a compaction job, then waits for it to finish (`--timeout` bounds the wait).
+
+Running `memsearch vacuum` periodically after heavy re-indexing is safe; indexing and watching also reclaim storage automatically after `milvus.auto_compact_after` (default 10000) deleted rows.
+
+### Options
+
+| Flag | Short | Default | Description |
+|------|-------|---------|-------------|
+| `--collection` | `-c` | `memsearch_chunks` | Milvus collection name |
+| `--default-collection` | | *(none)* | Integration fallback used only when global/project config and `--collection` do not set a collection |
+| `--milvus-uri` | | `~/.memsearch/milvus.db` | Milvus connection URI |
+| `--milvus-token` | | *(none)* | Milvus auth token |
+| `--timeout` | | `120` | Seconds to wait for server-side compaction to complete |
+
+### Examples
+
+```bash
+$ memsearch vacuum
+Reclaiming storage in collection 'memsearch_chunks'...
+Local database: /home/user/.memsearch/milvus.db
+Rebuilt database file: 24.1 MB -> 18.3 MB (reclaimed 5.8 MB)
+Live chunks: 5123
+```
+
+On a remote server:
+
+```bash
+$ memsearch vacuum --milvus-uri http://localhost:19530 --collection my_project
+Reclaiming storage in collection 'my_project'...
+Compaction job 443526408863130311 state: Completed
+Live chunks: 87
+Deleted rows still pending server-side compaction: 0 (collection holds 87 rows)
+```
+
+### Notes
+
+- **Milvus Lite rebuild requires exclusive access.** If another process has the database open, the rebuild fails with an error; close other memsearch processes using the same URI and retry. The collection is never modified.
+- **Zilliz Cloud serverless** may reject manual compaction; in that case deletions are reclaimed by the service itself.
 
 ---
 

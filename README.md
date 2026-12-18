@@ -699,7 +699,8 @@ memsearch expand <chunk_hash>                      # show full section around a 
 ```bash
 memsearch watch ./memory/                          # live file watcher (auto-index on change)
 memsearch compact                                  # LLM-powered chunk summarization
-memsearch stats                                    # show indexed chunk count
+memsearch stats                                    # show indexed chunk count, pending deletions, database size
+memsearch vacuum                                   # reclaim storage occupied by deleted chunks
 memsearch reset --yes                              # drop all indexed data and rebuild
 ```
 
