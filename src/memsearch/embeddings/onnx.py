@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 from functools import partial
 
+from .._onnx_tokenizer import load_onnx_tokenizer
+
 
 class OnnxEmbedding:
     """ONNX Runtime embedding provider.
@@ -37,7 +39,6 @@ class OnnxEmbedding:
             ) from exc
 
         from huggingface_hub import hf_hub_download, list_repo_files
-        from tokenizers import Tokenizer
 
         # Try offline first (local cache only, no network requests).
         # When files are already cached, hf_hub_download normally still sends
@@ -46,9 +47,7 @@ class OnnxEmbedding:
         # Codex read-only sandbox) where DNS/network is blocked.
         tok_path, model_path = self._download_model_files(model, hf_hub_download, list_repo_files)
 
-        self._tokenizer = Tokenizer.from_file(tok_path)
-        self._tokenizer.enable_padding(pad_id=1, pad_token="<pad>")
-        self._tokenizer.enable_truncation(max_length=8192)
+        self._tokenizer = load_onnx_tokenizer(tok_path, max_length=8192, padding=True)
 
         self._session = ort.InferenceSession(model_path)
         self._output_names = [o.name for o in self._session.get_outputs()]
