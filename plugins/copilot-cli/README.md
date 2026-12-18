@@ -6,7 +6,8 @@ With Node.js 20+ and a recent [GitHub Copilot CLI](https://docs.github.com/copil
 
 ```shell
 uv tool install "memsearch[onnx]"
-copilot plugin install juliend2/memsearch:plugins/copilot-cli
+copilot plugin marketplace add juliend2/memsearch
+copilot plugin install memsearch@memsearch-copilot
 ```
 
 Start a new Copilot session in your project. After a turn completes, look in

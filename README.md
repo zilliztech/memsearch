@@ -122,7 +122,8 @@ $memory-recall what did we discuss about deployment?
 
 ```shell
 uv tool install "memsearch[onnx]"
-copilot plugin install juliend2/memsearch:plugins/copilot-cli
+copilot plugin marketplace add juliend2/memsearch
+copilot plugin install memsearch@memsearch-copilot
 ```
 
 Start a new Copilot CLI session. Completed turns are saved as Markdown excerpts.

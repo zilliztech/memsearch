@@ -11,7 +11,8 @@ You need Git, Node.js 20+, a Copilot CLI with plugin and `agentStop` hook suppor
 
 ```shell
 uv tool install "memsearch[onnx]"
-copilot plugin install juliend2/memsearch:plugins/copilot-cli
+copilot plugin marketplace add juliend2/memsearch
+copilot plugin install memsearch@memsearch-copilot
 copilot plugin list
 ```
 
