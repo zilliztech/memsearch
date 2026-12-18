@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -10,6 +11,8 @@ from memsearch import store as store_module
 from memsearch.chunker import chunk_markdown
 from memsearch.cli import _extract_section, cli
 from memsearch.config import MemSearchConfig
+from memsearch.core import _records_for_chunks
+from memsearch.transcript import parse_transcript
 
 DAILY_LOG = (
     "## Session 10:00\n"
@@ -22,6 +25,45 @@ DAILY_LOG = (
     "<!-- session:AAA turn:t2 transcript:/tmp/a.jsonl -->\n"
     "- Added rate limiting to the API.\n"
 )
+
+
+def test_expand_lines_keeps_the_selected_turn_anchor(tmp_path: Path) -> None:
+    transcript = Path(__file__).parent / "fixtures/antigravity/transcript.jsonl"
+    turns = parse_transcript(transcript)
+    journal = tmp_path / "memory.md"
+    sections = []
+    for turn in turns:
+        if turn.text:
+            anchor = f"<!-- session:{transcript.parent.name} turn:{turn.uuid} transcript:{transcript.name} -->"
+            sections.append(f"### {turn.role}\n{anchor}\n{turn.text}")
+        else:
+            # Keep the tool output as an unanchored section between the two spoken turns.
+            tool = turn.tools[0]
+            sections.append(f"### {tool.name}\n{tool.output}")
+    text = "\n\n".join(sections)
+    journal.write_text(text, encoding="utf-8")
+    chunks = chunk_markdown(text, str(journal))
+    # Index locally with character counts so this exercises the real lookup without a model.
+    vectors = [[float(c.content.count(letter)) for letter in "abcdefghijklmnopqrstuvwxyz"] for c in chunks]
+    records = _records_for_chunks(chunks, vectors, "letter-counts")
+    uri = str(tmp_path / "index.db")
+    store = store_module.MilvusStore(uri=uri, dimension=len(vectors[0]))
+    try:
+        store.upsert(records)
+    finally:
+        store.close()
+
+    for record, turn in zip(records, turns, strict=True):
+        result = CliRunner().invoke(
+            cli, ["expand", record["chunk_hash"], "--milvus-uri", uri, "--lines", str(len(text.splitlines())), "-j"]
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["content"] == text
+        if turn.text:
+            assert data["anchor"]["turn"] == turn.uuid
+        else:
+            assert "anchor" not in data
 
 
 def test_extract_section_starts_at_chunk_heading() -> None:

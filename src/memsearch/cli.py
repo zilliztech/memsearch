@@ -531,9 +531,11 @@ def expand(
             # Show N lines before/after the chunk
             ctx_start = max(0, start_line - 1 - lines)
             ctx_end = min(len(all_lines), end_line + lines)
-            expanded = "\n".join(all_lines[ctx_start:ctx_end])
+            window = all_lines[ctx_start:ctx_end]
+            expanded = "\n".join(window)
             expanded_start = ctx_start + 1
             expanded_end = ctx_end
+            anchor_text = _chunk_anchor_context(window, start_line - expanded_start)
         else:
             # Show full section under the same heading
             expanded, expanded_start, expanded_end = _extract_section(
@@ -541,13 +543,13 @@ def expand(
                 start_line,
                 heading_level,
             )
+            anchor_text = expanded
 
-        # Parse any anchor comments in the expanded text
         import re
 
         anchor_match = re.search(
             r"<!--\s*session:(\S+)\s+turn:(\S+)\s+transcript:(\S+)\s*-->",
-            expanded,
+            anchor_text,
         )
         anchor = {}
         if anchor_match:
@@ -586,6 +588,20 @@ def expand(
     finally:
         if store is not None:
             store.close()
+
+
+def _chunk_anchor_context(window: list[str], offset: int) -> str:
+    """Keep neighboring turns visible in --lines without borrowing their transcript anchors."""
+    if not 0 <= offset < len(window):
+        return ""
+    # The chunker starts a new section at every heading, regardless of depth.
+    start = offset
+    while start > 0 and not _HEADING_RE.match(window[start]):
+        start -= 1
+    end = offset + 1
+    while end < len(window) and not _HEADING_RE.match(window[end]):
+        end += 1
+    return "\n".join(window[start:end])
 
 
 def _extract_section(
