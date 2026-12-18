@@ -47,8 +47,18 @@ class OnnxEmbedding:
         tok_path, model_path = self._download_model_files(model, hf_hub_download, list_repo_files)
 
         self._tokenizer = Tokenizer.from_file(tok_path)
-        self._tokenizer.enable_padding(pad_id=1, pad_token="<pad>")
-        self._tokenizer.enable_truncation(max_length=8192)
+        # tokenizers 1.0 replaced enable_padding/enable_truncation with the
+        # padding/truncation properties and moved encode_batch behind compile().
+        if hasattr(self._tokenizer, "enable_padding"):
+            self._tokenizer.enable_padding(pad_id=1, pad_token="<pad>")
+            self._tokenizer.enable_truncation(max_length=8192)
+            self._encode_batch = self._tokenizer.encode_batch
+        else:
+            from tokenizers import Padding, Truncation
+
+            self._tokenizer.padding = Padding(pad_id=1, pad_token="<pad>")
+            self._tokenizer.truncation = Truncation(max_length=8192)
+            self._encode_batch = self._tokenizer.compile().encode_batch
 
         self._session = ort.InferenceSession(model_path)
         self._output_names = [o.name for o in self._session.get_outputs()]
@@ -139,7 +149,8 @@ class OnnxEmbedding:
     def _encode(self, texts: list[str]) -> list[list[float]]:
         import numpy as np
 
-        encoded = self._tokenizer.encode_batch(texts)
+        encode_batch = getattr(self, "_encode_batch", None) or self._tokenizer.encode_batch
+        encoded = encode_batch(texts)
         input_ids = np.array([e.ids for e in encoded], dtype=np.int64)
         attention_mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
         feed = {
