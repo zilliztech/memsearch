@@ -86,3 +86,13 @@ async def test_non_directory_prefix_still_matches_by_string(mem, tmp_path: Path)
     _add(mem, day1, day2, other)
 
     assert await _sources(mem, tmp_path / "memory" / "2026-12") == {str(day1), str(day2)}
+
+
+async def test_unicode_prefix_bounds(mem, tmp_path: Path):
+    before_surrogates = tmp_path / "a\ud7ff.md"
+    max_scalar = tmp_path / "a\U0010ffff.md"
+    sibling = tmp_path / "b.md"
+    _add(mem, before_surrogates, max_scalar, sibling)
+
+    for source in (before_surrogates, max_scalar):
+        assert await _sources(mem, source.with_suffix("")) == {str(source)}

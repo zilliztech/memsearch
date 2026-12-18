@@ -41,7 +41,11 @@ def _source_prefix_filter(source_prefix: str | Path) -> str:
         prefix = prefix.rstrip(os.sep) + os.sep
 
     # A string range treats '%' and '_' literally, including in directory names.
-    upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    # Carry past the largest Unicode scalar and skip the surrogate range.
+    # The absolute path always leaves at least its root separator.
+    upper_base = prefix.rstrip("\U0010ffff")
+    last = ord(upper_base[-1])
+    upper = upper_base[:-1] + chr(0xE000 if last == 0xD7FF else last + 1)
     return f"(source >= {_milvus_string(prefix)} and source < {_milvus_string(upper)})"
 
 
