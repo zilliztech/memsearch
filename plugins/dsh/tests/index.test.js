@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 
-import { detectDshCmd, summarizeTurn, apply, resolveSummarizeMode, renderTurn, captureExists, writeCapture, memsearchDirFor, listSkillCandidates, resolveSkillInstallTarget, sanitizeSurrogates } from '../index.js'
+import { detectDshCmd, summarizeTurn, apply, resolveSummarizeMode, renderTurn, captureExists, writeCapture, memsearchDirFor, listSkillCandidates, resolveSkillInstallTarget, sanitizeSurrogates, registerMemoryRecallTools } from '../index.js'
 
 async function withInjectionFixture(searchResults, assertion, oldCore = false, searchError = '') {
   const root = fs.mkdtempSync(`${os.tmpdir()}/memsearch-inject-`)
@@ -1377,4 +1377,119 @@ test('registerSkillReviewRoutes: read-file serves text, rejects binary/traversal
     if (prev === undefined) delete process.env.MEMSEARCH_DIR
     else process.env.MEMSEARCH_DIR = prev
   }
+})
+
+test('apply: registers recall tools only when ctx.tools exists and recallToolsEnabled is not false', () => {
+  const registered = []
+  const makeCtx = (names) => ({
+    logger: { warn: () => {}, debug: () => {} },
+    skills: { register: () => {} },
+    on: () => {},
+    tools: { register: (tool) => names.push(tool.name) },
+  })
+
+  apply(makeCtx(registered), { captureEnabled: false, injectEnabled: false })
+  assert.ok(registered.includes('memory_search'))
+  assert.ok(registered.includes('memory_expand'))
+
+  const disabled = []
+  apply(makeCtx(disabled), { captureEnabled: false, injectEnabled: false, recallToolsEnabled: false })
+  assert.deepEqual(disabled, [])
+})
+
+test('registerMemoryRecallTools: search and expand execute through the injected runner', async () => {
+  const tools = []
+  const calls = []
+  const runner = async (cmd, subcommand, context) => {
+    calls.push({ cmd, subcommand, context })
+    if (subcommand.startsWith('search')) {
+      return {
+        value: [{
+          chunk_hash: 'abc123', content: 'content body', source: 'C:/mem/2026-01-01.md',
+          heading: 'Decision', score: 0.75, unknown_field: 'dropped',
+        }],
+        error: '',
+      }
+    }
+    return {
+      value: {
+        chunk_hash: 'abc123', source: 'C:/mem/2026-01-01.md', heading: 'Decision',
+        start_line: 10, end_line: 22, content: 'full section body',
+      },
+      error: '',
+    }
+  }
+  const ctx = { tools: { register: (tool) => tools.push(tool) }, logger: { warn: () => {} } }
+  const projects = []
+  registerMemoryRecallTools(
+    ctx,
+    { milvusUri: 'http://milvus:19530' },
+    'memsearch',
+    (projectDir) => { projects.push(projectDir); return 'proj_collection' },
+    runner,
+  )
+  assert.deepEqual(tools.map((tool) => tool.name), ['memory_search', 'memory_expand'])
+
+  const exec = { agent: { session: { header: { cwd: '/tmp/proj' } } } }
+  const search = tools[0]
+  const expand = tools[1]
+
+  const result = await search.execute({ query: 'what did we decide about the release' }, exec)
+  assert.deepEqual(result, {
+    chunks: [{
+      chunk_hash: 'abc123', content: 'content body', source: 'C:/mem/2026-01-01.md',
+      heading: 'Decision', score: 0.75,
+    }],
+  })
+  assert.equal(calls[0].subcommand, "search 'what did we decide about the release' --top-k 5")
+  assert.equal(calls[0].context.collection, 'proj_collection')
+  assert.equal(calls[0].context.projectDir, '/tmp/proj')
+  assert.equal(calls[0].context.milvusUri, 'http://milvus:19530')
+  assert.deepEqual(projects, ['/tmp/proj'])
+
+  const expanded = await expand.execute({ chunk_hash: 'abc123' }, exec)
+  assert.deepEqual(expanded, {
+    chunk_hash: 'abc123', source: 'C:/mem/2026-01-01.md', heading: 'Decision',
+    start_line: 10, end_line: 22, content: 'full section body',
+  })
+  assert.equal(calls[1].subcommand, "expand 'abc123'")
+
+  // top_k is clamped to the tool schema range.
+  await search.execute({ query: 'x', top_k: 99 }, exec)
+  assert.equal(calls[2].subcommand, "search 'x' --top-k 20")
+
+  const rendered = search.output.render({}, result)
+  assert.match(rendered[0].text, /abc123/)
+  assert.match(rendered[0].text, /content body/)
+  assert.equal(expand.output.render({}, expanded)[0].text.includes('full section body'), true)
+})
+
+test('registerMemoryRecallTools: validation, failures, and empty results surface cleanly', async () => {
+  const tools = []
+  let fail = ''
+  const ctx = { tools: { register: (tool) => tools.push(tool) }, logger: { warn: () => {} } }
+  registerMemoryRecallTools(
+    ctx,
+    { milvusUri: '' },
+    'memsearch',
+    () => 'proj_collection',
+    async () => (fail ? { value: null, error: fail } : { value: [], error: '' }),
+  )
+  const exec = { agent: { session: { header: { cwd: '/tmp/proj' } } } }
+  const search = tools[0]
+  const expand = tools[1]
+
+  await assert.rejects(() => search.execute({ query: '   ' }, exec), /query must be a non-empty string/)
+  await assert.rejects(
+    () => expand.execute({ chunk_hash: 'abc; rm -rf /' }, exec),
+    /chunk_hash must be a memory_search chunk hash/,
+  )
+
+  fail = 'collection not found'
+  await assert.rejects(() => search.execute({ query: 'x' }, exec), /memory_search failed: collection not found/)
+  await assert.rejects(() => expand.execute({ chunk_hash: 'abc123' }, exec), /memory_expand failed: collection not found/)
+
+  fail = ''
+  assert.deepEqual(await search.execute({ query: 'x' }, exec), { chunks: [] })
+  assert.equal(search.output.render({}, { chunks: [] })[0].text, 'No relevant memories found.')
 })

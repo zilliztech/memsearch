@@ -9,6 +9,7 @@ backed by a Milvus hybrid search index.
 capture  ── session/event turn/end ──> summarize (dsh-headless agent default, or custom-llm) ──> memory/YYYY-MM-DD.md
 inject   ── agent/pre-step step 1  ──> memsearch search ──> returned chunks injected (zero cost otherwise)
 recall   ── ctx.skills.register(memory-recall) ──> search → expand → transcript
+tools    ── ctx.tools.register(memory_search / memory_expand) ──> model-callable search and expand
 review   ── web UI dock panel ──> GET/POST /memsearch-dsh/* ──> list candidates / queue review / install
 ```
 
@@ -60,7 +61,8 @@ Append this row to the profile's `cordis.patch.yml` and make sure
 ### Verify it loaded
 
 Start DSH and check the session log for the plugin mount, or confirm the
-`memory-recall` skill is available through the `skill` tool. Captured turns
+`memory-recall` skill is available through the `skill` tool and the
+`memory_search` / `memory_expand` tools are in the tool list. Captured turns
 land in `<project>/.memsearch/memory/YYYY-MM-DD.md`.
 
 ## Configuration
@@ -72,6 +74,7 @@ block (patch the `memsearch` row you inserted). All keys are optional.
 | --- | --- | --- | --- |
 | `captureEnabled` | bool | `true` | Capture completed turns into memory. |
 | `injectEnabled` | bool | `true` | Inject returned memory candidates before each turn's first step. |
+| `recallToolsEnabled` | bool | `true` | Register the model-facing `memory_search` and `memory_expand` tools (requires a DSH build that provides `ctx.tools`). |
 | `summarizeEnabled` | bool | `true` | Summarize turns before writing (on failure a short unavailable note is written, never a raw dump). |
 | `summarizeMode` | string | `auto` | Summarizer backend. `auto` (default) mirrors the other platform plugins: if `[plugins.dsh.summarize] provider` is set in memsearch config, it uses `custom-llm`; otherwise `dsh-headless` (zero-config DSH agent). Explicit `dsh-headless` / `custom-llm` pin the backend. |
 
@@ -188,6 +191,17 @@ through the DSH logger.
 - **Recall** — registers a `memory-recall` skill (invocable through DSH's
   native `skill` tool) that performs search → expand → transcript drill-down
   and returns a curated summary.
+- **Recall tools** — registers two model-facing tools on `ctx.tools` (when the
+  host provides it): `memory_search` runs a bounded
+  `memsearch search --json-output` over the session's project collection and
+  returns normalized chunks (`chunk_hash`, `source`, `heading`, `score`,
+  `content`); `memory_expand` runs `memsearch expand --json-output` for one
+  `chunk_hash` and returns the full markdown section with its source path and
+  line range. Both resolve the project directory from the calling session
+  (`session.header.cwd`), so multi-project web sessions query the right
+  collection, and both surface CLI failures as tool errors instead of failing
+  silently. The `memory-recall` skill stays available for deeper transcript
+  drill-down. Disable with `recallToolsEnabled: false`.
 - **Maintenance** — runs the shared maintenance runner (PROJECT.md / USER.md
   upkeep and memory-to-skill distillation), triggered on `session/disposed`
   plus a 6-hourly fallback timer. Each task is a due-state machine: it runs at

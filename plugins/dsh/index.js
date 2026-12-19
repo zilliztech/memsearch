@@ -401,6 +401,238 @@ function indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, milvu
   child.unref()
 }
 
+// ---------------------------------------------------------------------------
+// Recall tools (native DSH tool surface)
+// ---------------------------------------------------------------------------
+
+const TOOL_TIMEOUT_MS = 30000
+const TOOL_TOP_K_DEFAULT = 5
+const TOOL_TOP_K_MAX = 20
+
+/**
+ * Run one memsearch subcommand that emits JSON and parse its stdout.
+ *
+ * Unlike `runSearch`, failures here are returned to the caller so the
+ * model-facing tool can surface them instead of silently dropping the turn.
+ */
+function runMemsearchJson(memsearchCmd, subcommand, { projectDir, collection, milvusUri, signal }) {
+  return new Promise((resolve) => {
+    const command =
+      `${memsearchCmd} ${subcommand} --json-output ` +
+      `${milvusUriFlag(milvusUri)}--default-collection '${shellEscape(collection)}'`
+    const options = {
+      cwd: projectDir,
+      timeout: TOOL_TIMEOUT_MS,
+      maxBuffer: 4 * 1024 * 1024,
+    }
+    if (signal) options.signal = signal
+    execFile('bash', ['-c', command], options, (error, stdout, stderr) => {
+      if (error) {
+        const detail = String(stderr || error.message || 'unknown error').trim()
+        return resolve({ value: null, error: detail })
+      }
+      try {
+        resolve({ value: JSON.parse(stdout), error: '' })
+      } catch {
+        resolve({ value: null, error: 'invalid JSON output from memsearch' })
+      }
+    })
+  })
+}
+
+function normalizeRecallChunk(chunk) {
+  const record = chunk && typeof chunk === 'object' ? chunk : {}
+  const score = Number(record.score)
+  return {
+    chunk_hash: String(record.chunk_hash ?? ''),
+    content: String(record.content ?? ''),
+    source: String(record.source ?? ''),
+    heading: String(record.heading ?? ''),
+    score: Number.isFinite(score) ? score : 0,
+  }
+}
+
+/**
+ * Register the model-facing recall tools `memory_search` and `memory_expand`.
+ *
+ * These give the model a first-class way to query memory without shelling out
+ * to the CLI, while the `memory-recall` skill remains available for the deeper
+ * search → expand → transcript workflow. Registration is skipped when
+ * `ctx.tools` is absent (older DSH, headless test harnesses) or disabled via
+ * `recallToolsEnabled: false`, so existing behavior and tests are preserved.
+ */
+function registerMemoryRecallTools(ctx, opts, memsearchCmd, resolveCollection, runner = runMemsearchJson) {
+  if (typeof ctx.tools?.register !== 'function') return
+
+  const resolveTarget = (exec) => {
+    const projectDir = projectDirFor(exec?.agent?.session)
+    const collection = resolveCollection(projectDir)
+    if (!collection) {
+      throw new Error("memsearch could not derive this workspace's memory collection")
+    }
+    return { projectDir, collection }
+  }
+
+  const searchTool = {
+    name: 'memory_search',
+    description:
+      'Search MemSearch persistent memory for context from past sessions (shared across agents). ' +
+      'Use it when the user references past work or decisions, asks what was done before, or when the task could reuse earlier findings. ' +
+      'Returns matching memory chunks with chunk_hash, source, heading, score, and content. ' +
+      'Follow up with memory_expand on a chunk_hash to read its full section.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Concise natural-language summary of what to look for.',
+        },
+        top_k: {
+          type: 'integer',
+          description: 'Number of results to return (default 5, max 20).',
+        },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          chunks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                chunk_hash: { type: 'string' },
+                content: { type: 'string' },
+                source: { type: 'string' },
+                heading: { type: 'string' },
+                score: { type: 'number' },
+              },
+              required: ['chunk_hash', 'content', 'source', 'heading', 'score'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['chunks'],
+        additionalProperties: false,
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: value.chunks.length === 0
+          ? 'No relevant memories found.'
+          : value.chunks.map((chunk, index) =>
+              `${index + 1}. [${chunk.source}] ${chunk.heading || '(no heading)'} ` +
+              `(hash ${chunk.chunk_hash}, score ${chunk.score})\n${chunk.content}`).join('\n\n'),
+      }],
+    },
+    async execute(args, exec) {
+      const query = typeof args.query === 'string' ? args.query.trim() : ''
+      if (!query) throw new Error('memory_search: query must be a non-empty string')
+      const topK = Number.isInteger(args.top_k)
+        ? Math.min(Math.max(args.top_k, 1), TOOL_TOP_K_MAX)
+        : TOOL_TOP_K_DEFAULT
+      const { projectDir, collection } = resolveTarget(exec)
+      const { value, error } = await runner(
+        memsearchCmd,
+        `search '${shellEscape(query)}' --top-k ${topK}`,
+        { projectDir, collection, milvusUri: opts.milvusUri, signal: exec?.signal },
+      )
+      if (error) throw new Error(`memory_search failed: ${error}`)
+      const raw = Array.isArray(value) ? value : []
+      return { chunks: raw.slice(0, topK).map(normalizeRecallChunk) }
+    },
+    presentCall(args) {
+      return {
+        card: 'generic',
+        title: `Search memory: ${args.query}`,
+        kind: 'search',
+        rawInput: args.query,
+      }
+    },
+  }
+
+  const expandTool = {
+    name: 'memory_expand',
+    description:
+      'Expand a MemSearch memory chunk to its full markdown section. ' +
+      'Pass a chunk_hash returned by memory_search to read the complete context ' +
+      '(source file, heading, line range, content).',
+    parameters: {
+      type: 'object',
+      properties: {
+        chunk_hash: {
+          type: 'string',
+          description: 'The chunk_hash of a memory_search result.',
+        },
+      },
+      required: ['chunk_hash'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          chunk_hash: { type: 'string' },
+          source: { type: 'string' },
+          heading: { type: 'string' },
+          start_line: { type: 'integer' },
+          end_line: { type: 'integer' },
+          content: { type: 'string' },
+        },
+        required: ['chunk_hash', 'source', 'heading', 'start_line', 'end_line', 'content'],
+        additionalProperties: false,
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: `[${value.source}] ${value.heading || '(no heading)'} ` +
+          `(lines ${value.start_line}-${value.end_line})\n\n${value.content}`,
+      }],
+    },
+    async execute(args, exec) {
+      const chunkHash = typeof args.chunk_hash === 'string' ? args.chunk_hash.trim() : ''
+      if (!/^[A-Za-z0-9_-]+$/.test(chunkHash)) {
+        throw new Error('memory_expand: chunk_hash must be a memory_search chunk hash')
+      }
+      const { projectDir, collection } = resolveTarget(exec)
+      const { value, error } = await runner(
+        memsearchCmd,
+        `expand '${shellEscape(chunkHash)}'`,
+        { projectDir, collection, milvusUri: opts.milvusUri, signal: exec?.signal },
+      )
+      if (error) throw new Error(`memory_expand failed: ${error}`)
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('memory_expand: unexpected memsearch output')
+      }
+      return {
+        chunk_hash: String(value.chunk_hash ?? chunkHash),
+        source: String(value.source ?? ''),
+        heading: String(value.heading ?? ''),
+        start_line: Number.isInteger(value.start_line) ? value.start_line : 0,
+        end_line: Number.isInteger(value.end_line) ? value.end_line : 0,
+        content: String(value.content ?? ''),
+      }
+    },
+    presentCall(args) {
+      return {
+        card: 'generic',
+        title: `Expand memory ${args.chunk_hash}`,
+        kind: 'read',
+        rawInput: args.chunk_hash,
+      }
+    },
+  }
+
+  for (const tool of [searchTool, expandTool]) {
+    try {
+      ctx.tools.register(tool)
+    } catch (error) {
+      ctx.logger.warn(`[memsearch] could not register ${tool.name}: ${error.message}`)
+    }
+  }
+}
+
 /**
  * Run the shared maintenance runner (PROJECT.md / USER.md upkeep and
  * memory-to-skill distillation) for a project, fire-and-forget.
@@ -1241,6 +1473,7 @@ export function apply(ctx, config = {}) {
     injectEnabled: config.injectEnabled !== false,
     summarizeEnabled: config.summarizeEnabled !== false,
     summarizeMode: config.summarizeMode,
+    recallToolsEnabled: config.recallToolsEnabled !== false,
   }
 
   const memsearchCmd = detectMemsearchCmd()
@@ -1296,6 +1529,11 @@ export function apply(ctx, config = {}) {
   // --- Config + distillation skills (always available) ---
   registerMemoryConfigSkill(ctx)
   registerMemoryToSkillSkill(ctx)
+
+  // --- Recall tools: first-class memory_search / memory_expand tools ---
+  if (opts.recallToolsEnabled) {
+    registerMemoryRecallTools(ctx, opts, memsearchCmd, resolveCollection)
+  }
 
   // --- Pre-step injection: returned memory candidates, zero context otherwise ---
   ctx.on(
@@ -1463,6 +1701,9 @@ export function apply(ctx, config = {}) {
 
 /** Detect the dsh CLI command used by `summarizeMode: dsh-headless`. */
 export { detectDshCmd }
+
+/** Register the model-facing `memory_search` / `memory_expand` tools. */
+export { registerMemoryRecallTools }
 
 /** One-shot DSH-headless summarizer (see README "dsh-headless" mode). */
 export { summarizeHeadless }

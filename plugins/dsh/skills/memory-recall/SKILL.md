@@ -9,6 +9,8 @@
 
 Search memsearch's persistent memory for context relevant to the user's question. The memory store is shared across agents (Claude Code, Codex, OpenClaw, OpenCode, DeepSeek Harness), so it can surface past work, decisions, and conversation fragments from any of them.
 
+In DSH, when the native `memory_search` and `memory_expand` tools are available, prefer them over the shell commands below; this skill remains for deeper transcript drill-down.
+
 ## When to use
 
 Use this skill when the user's question could benefit from historical context: they reference past work, ask what was done before, or the current task could reuse earlier decisions or findings. A search is cheap (one index query), so when in doubt, run it.
