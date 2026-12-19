@@ -430,6 +430,27 @@ def test_parse_task_response_rejects_invalid_action() -> None:
         _parse_task_response(raw)
 
 
+@pytest.mark.parametrize(
+    "bad_content",
+    [
+        {"summary": "oops"},
+        ["item 1", "item 2"],
+        True,
+        123,
+        None,
+        "   \n  ",
+    ],
+)
+def test_parse_task_response_rejects_non_string_or_empty_replace_content(bad_content: object) -> None:
+    raw = json.dumps({"action": "replace", "reason": "bad shape", "content": bad_content})
+
+    with pytest.raises(
+        RuntimeError,
+        match="requires a non-empty string content",
+    ):
+        _parse_task_response(raw)
+
+
 def test_parse_task_response_rejects_nested_action_inside_non_dict() -> None:
     raw = '[{"action":"none"}] trailing prose'
 
@@ -525,6 +546,61 @@ def test_maintenance_replace_writes_output_and_state(tmp_path: Path) -> None:
     assert state["codex.project_review"]["last_input_digest"].startswith("sha256:")
     _assert_offset_timestamp(state["codex.project_review"]["last_checked_at"])
     _assert_offset_timestamp(state["codex.project_review"]["last_success_at"])
+
+
+@pytest.mark.parametrize(
+    "bad_content",
+    [
+        {"summary": "oops"},
+        ["item 1", "item 2"],
+        True,
+        42,
+        None,
+        "   ",
+    ],
+)
+def test_maintenance_replace_rejects_invalid_content_without_corrupting_file(
+    tmp_path: Path, bad_content: object
+) -> None:
+    project = tmp_path / "repo"
+    memory = project / ".memsearch" / "memory"
+    memory.mkdir(parents=True)
+    (memory / "2026-05-27.md").write_text("### 10:00\n- User discussed maintenance runner.\n", encoding="utf-8")
+    output_file = project / ".memsearch" / "PROJECT.md"
+    original = "# Project Memory\n\n- Keep this intact.\n"
+    output_file.write_text(original, encoding="utf-8")
+
+    cfg = MemSearchConfig()
+    cfg.plugins.codex.project_review.enabled = True
+    cfg.plugins.codex.project_review.provider = "openai"
+
+    calls = 0
+
+    def runner(ctx, prompt: str) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return json.dumps({"action": "replace", "reason": "malformed", "content": bad_content})
+        return json.dumps(
+            {
+                "action": "replace",
+                "reason": "recovered",
+                "content": "# Project Memory\n\n- Updated cleanly.",
+            }
+        )
+
+    with pytest.raises(RuntimeError, match="requires a non-empty string content"):
+        run_due_tasks(platform="codex", project_dir=project, cfg=cfg, llm_runner=runner)
+
+    assert output_file.read_text(encoding="utf-8") == original
+    state = json.loads((project / ".memsearch" / ".maintenance-state.json").read_text(encoding="utf-8"))
+    assert state["codex.project_review"]["last_action"] == "error"
+    assert "requires a non-empty string content" in state["codex.project_review"]["last_error"]
+    assert "last_input_digest" not in state["codex.project_review"]
+
+    results = run_due_tasks(platform="codex", project_dir=project, cfg=cfg, llm_runner=runner)
+    assert [r.action for r in results] == ["replace", "disabled"]
+    assert output_file.read_text(encoding="utf-8") == "# Project Memory\n\n- Updated cleanly.\n"
 
 
 def test_maintenance_failure_records_state(tmp_path: Path) -> None:
