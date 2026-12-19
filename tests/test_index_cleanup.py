@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -159,6 +160,33 @@ async def test_directory_index_prunes_deleted_sources_inside_that_directory(tmp_
     assert str(keep) in store.indexed_sources()
     assert str(stale) not in store.indexed_sources()
     assert store.deleted_sources == [str(stale)]
+
+
+@pytest.mark.asyncio
+async def test_directory_scan_failure_does_not_prune_unreadable_subtree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs = tmp_path / "docs"
+    note = write_note(docs / "nested" / "keep.md", "# Keep\n\nalpha\n")
+    ms, store = make_memsearch([docs])
+    await ms.index()
+
+    scandir = os.scandir
+
+    def deny_nested(path):
+        if Path(path) == note.parent:
+            raise PermissionError("cannot list nested")
+        return scandir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", deny_nested)
+        with pytest.raises(PermissionError, match="cannot list nested"):
+            await ms.index()
+
+    assert store.indexed_sources() == {str(note)}
+    note.unlink()
+    await ms.index()
+    assert store.indexed_sources() == set()
 
 
 @pytest.mark.asyncio

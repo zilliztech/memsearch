@@ -47,7 +47,7 @@ def scan_paths(
             _maybe_add(root, extensions, seen, results)
         elif root.is_dir():
             matcher = policy.matcher(root)
-            for dirpath, dirnames, filenames in os.walk(root):
+            for dirpath, dirnames, filenames in os.walk(root, onerror=_handle_walk_error):
                 directory = Path(dirpath)
                 matcher.load_directory(directory)
                 if ignore_hidden:
@@ -68,6 +68,14 @@ def scan_paths(
 
     results.sort(key=lambda f: f.path)
     return results
+
+
+def _handle_walk_error(error: OSError) -> None:
+    # Cleanup treats every unlisted source as deleted. Only a directory that
+    # disappeared during the walk can safely be skipped.
+    if not isinstance(error, FileNotFoundError):
+        raise error
+    logger.warning("Skipping %s: directory no longer exists", error.filename)
 
 
 def _maybe_add(
