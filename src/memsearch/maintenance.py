@@ -122,9 +122,10 @@ def run_due_tasks(
                 now = _now()
 
                 if parsed["action"] == "replace":
-                    content = str(parsed.get("content") or "").strip()
-                    if not content:
-                        raise RuntimeError(f"{task_name} returned replace without content")
+                    raw_content = parsed.get("content")
+                    if not isinstance(raw_content, str) or not raw_content.strip():
+                        raise RuntimeError(f"{task_name} returned replace without string content")
+                    content = raw_content.strip()
                     output_file.write_text(content.rstrip() + "\n", encoding="utf-8")
                     action = "replace"
                 else:
@@ -743,6 +744,10 @@ def _parse_task_response(raw: str) -> dict[str, str]:
     action = data.get("action")
     if action not in {"none", "replace"}:
         raise RuntimeError("Maintenance LLM action must be 'none' or 'replace'")
+    if action == "replace":
+        content = data.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise RuntimeError("Maintenance LLM replace action requires a non-empty string content")
     return data
 
 
