@@ -40,7 +40,7 @@ from .maintenance import (
     _read_recent_journals,
     _record_failure_state,
     _resolve_task_path,
-    _save_state,
+    _save_task_state,
     run_task_llm,
 )
 
@@ -434,17 +434,16 @@ def distill(
     input_dir = _resolve_task_path(task_cfg.input_dir or str(mem_root / "memory"), project_root, mem_root)
 
     state_path = mem_root / ".maintenance-state.json"
-    state = _load_state(state_path)
     state_key = f"{platform}.{TASK}"
-    digest = _input_digest(input_dir)
-    due, reason = _is_due(task_cfg, state.get(state_key, {}), digest, force)
-    if not due:
-        return DistillResult(action="skip", reason=reason, skipped=True)
-
     lock_path = mem_root / f".maintenance-{platform}-{TASK}.lock"
     with _file_lock(lock_path) as locked:
         if not locked:
             return DistillResult(action="locked", skipped=True)
+
+        digest = _input_digest(input_dir)
+        due, reason = _is_due(task_cfg, _load_state(state_path).get(state_key, {}), digest, force)
+        if not due:
+            return DistillResult(action="skip", reason=reason, skipped=True)
 
         root = skills_root(mem_root)
         _ensure_git(root)
@@ -487,17 +486,16 @@ def distill(
                 _git_commit(root, f"distill: refresh candidate metadata [{platform}]")
 
             now = _now()
-            state[state_key] = {
+            entry = {
                 "last_checked_at": now,
                 "last_success_at": now,
                 "last_input_digest": digest,
                 "last_action": "distilled" if changed else "none",
                 "output_file": str(root),
             }
-            _save_state(state_path, state)
+            _save_task_state(state_path, state_key, entry)
         except Exception as exc:
             _record_failure_state(
-                state,
                 state_path,
                 state_key,
                 input_digest=digest,

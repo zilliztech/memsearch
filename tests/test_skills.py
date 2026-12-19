@@ -11,6 +11,7 @@ import pytest
 
 from memsearch import skills as skills_mod
 from memsearch.config import MemSearchConfig
+from memsearch.maintenance import run_due_tasks
 
 
 def _assert_offset_timestamp(value: str) -> None:
@@ -150,6 +151,43 @@ def test_skill_body_ignores_dashes_inside_frontmatter_values() -> None:
 
 def test_skill_body_without_frontmatter_returns_text() -> None:
     assert skills_mod._skill_body("## Deploy\n\n1. push\n") == "## Deploy\n\n1. push"
+
+
+@pytest.mark.parametrize("outer", ["review", "distill"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_overlapping_tasks_preserve_each_others_state(tmp_path: Path, outer: str, fail: bool) -> None:
+    _seed_memory(tmp_path)
+    cfg = MemSearchConfig()
+    _enable(cfg)
+    cfg.plugins.claude_code.project_review.enabled = True
+    kwargs = {"platform": "claude-code", "project_dir": tmp_path, "cfg": cfg}
+
+    def review(runner):
+        return run_due_tasks(**kwargs, llm_runner=runner)[0]
+
+    def distill(runner):
+        return skills_mod.distill(**kwargs, llm_runner=runner)
+
+    def complete(ctx, prompt):
+        return '{"action": "none"}' if ctx.task == "project_review" else '{"skills": []}'
+
+    first, second = (review, distill) if outer == "review" else (distill, review)
+
+    def interleave(ctx, prompt):
+        # Another task finishes after the first read its state but before it saves.
+        assert second(complete).action == "none"
+        if fail:
+            raise RuntimeError("provider timeout")
+        return complete(ctx, prompt)
+
+    if fail:
+        with pytest.raises(RuntimeError, match="provider timeout"):
+            first(interleave)
+    else:
+        assert first(interleave).action == "none"
+
+    assert second(complete).action == "skip"
+    assert first(complete).action == ("none" if fail else "skip")
 
 
 def test_distill_skips_unchanged_input(tmp_path: Path) -> None:
