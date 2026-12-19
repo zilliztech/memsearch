@@ -77,6 +77,12 @@ def compute_chunk_id(
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
+def validate_max_chunk_size(size: int) -> None:
+    """Ensures each split can consume at least one character."""
+    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+        raise ValueError("max_chunk_size must be a positive integer")
+
+
 def chunk_markdown(
     text: str,
     source: str = "",
@@ -90,6 +96,7 @@ def chunk_markdown(
     paragraph boundaries.  A small *overlap_lines* context is carried
     forward to preserve continuity.
     """
+    validate_max_chunk_size(max_chunk_size)
     lines = text.split("\n")
     # Find all heading positions
     heading_positions: list[tuple[int, int, str]] = []  # (line_idx, level, title)

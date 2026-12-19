@@ -24,6 +24,8 @@ from typing import Any
 
 import tomli_w
 
+from .chunker import validate_max_chunk_size
+
 GLOBAL_CONFIG_PATH = Path("~/.memsearch/config.toml").expanduser()
 PROJECT_CONFIG_PATH = Path(".memsearch.toml")
 
@@ -87,6 +89,12 @@ class CompactConfig:
 class ChunkingConfig:
     max_chunk_size: int = 1500
     overlap_lines: int = 2
+
+    def __post_init__(self) -> None:
+        try:
+            validate_max_chunk_size(self.max_chunk_size)
+        except ValueError as exc:
+            raise ConfigParseError(f"chunking.{exc}") from exc
 
 
 @dataclass
@@ -478,7 +486,7 @@ def _dict_to_llm_config(section_data: dict[str, Any]) -> LLMConfig:
 
 
 class ConfigParseError(ValueError):
-    """A malformed TOML config, with its path and the parser's error details."""
+    """A malformed TOML file or invalid configuration value."""
 
 
 def load_config_file(path: Path | str) -> dict[str, Any]:
@@ -723,6 +731,8 @@ def set_config_value(key: str, value: Any, *, project: bool = False) -> None:
     # Auto-convert int fields
     if field_name in _INT_FIELDS and isinstance(value, str):
         value = int(value)
+    if key == "chunking.max_chunk_size":
+        validate_max_chunk_size(value)
     if field_name in _BOOL_FIELDS and isinstance(value, str):
         normalized = value.strip().lower()
         if normalized in {"1", "true", "yes", "on"}:
