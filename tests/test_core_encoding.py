@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from memsearch.core import MemSearch
+from memsearch.store import HEADING_MAX_BYTES
 
 
 class FakeEmbedder:
@@ -65,3 +66,18 @@ async def test_index_file_replaces_invalid_utf8_bytes(tmp_path: Path) -> None:
 
     assert indexed == 1
     assert store.records[0]["content"] == "# Bad UTF-8\n\nThis line has an invalid byte: \ufffd."
+
+
+@pytest.mark.asyncio
+async def test_index_file_fits_long_heading_into_the_heading_field(tmp_path: Path) -> None:
+    title = "a" + "部署说明" * 100  # 1201 UTF-8 bytes; byte 1024 falls inside a character
+    note = tmp_path / "long.md"
+    note.write_text(f"# {title}\n\nbody\n", encoding="utf-8")
+    ms, store = make_memsearch()
+
+    assert await ms.index_file(note) == 1
+
+    record = store.records[0]
+    assert title.startswith(record["heading"])
+    assert 1021 <= len(record["heading"].encode()) <= HEADING_MAX_BYTES
+    assert title in record["content"]
