@@ -336,6 +336,9 @@ class MemSearch:
         all_chunks = self._store.query(filter_expr=filter_expr)
         if not all_chunks:
             return ""
+        # The primary key is a hash, so Milvus returns chunks in no useful order.
+        # Give the LLM each file from top to bottom, and dated journals in turn.
+        all_chunks.sort(key=lambda c: (c.get("source", ""), c.get("start_line", 0), c.get("end_line", 0)))
 
         summary = await compact_chunks(
             all_chunks,
