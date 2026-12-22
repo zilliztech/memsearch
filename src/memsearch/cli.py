@@ -514,7 +514,7 @@ def expand(
             click.echo(f"Source file not found: {source}", err=True)
             sys.exit(1)
 
-        all_lines = read_utf8_text_replace(source_path).splitlines()
+        all_lines = _split_source_lines(read_utf8_text_replace(source_path))
         if start_line > len(all_lines):
             click.echo(
                 f"Warning: chunk start_line {start_line} is past the end of {source} "
@@ -588,6 +588,18 @@ def expand(
     finally:
         if store is not None:
             store.close()
+
+
+def _split_source_lines(text: str) -> list[str]:
+    """Split *text* into the lines the chunker counted.
+
+    ``str.splitlines()`` also breaks on form feeds, U+2028 and a few other
+    characters, which would shift every line number after one of them.
+    """
+    lines = [line.removesuffix("\r") for line in text.split("\n")]
+    if not lines[-1]:
+        lines.pop()  # no line after the final newline
+    return lines
 
 
 def _chunk_anchor_context(window: list[str], offset: int) -> str:

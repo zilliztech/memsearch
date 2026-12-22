@@ -172,6 +172,46 @@ def test_extract_section_ends_at_shallower_parent_level_heading() -> None:
     assert content == "### Grandchild\ngrandchild line"
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\x0c", "\x0b", "\x85"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_expand_counts_lines_like_the_chunker(monkeypatch, tmp_path, separator, newline) -> None:
+    """Characters that only ``str.splitlines()`` treats as line breaks must not shift the section."""
+    text = (
+        "## Session 09:00\n\n"
+        "<!-- session:s turn:t1 transcript:/tmp/a.jsonl -->\n"
+        f"- Pasted text: {separator.join(['one', 'two', 'three', 'four', 'five'])}\n\n"
+        "## Session 10:00\n\n"
+        "<!-- session:s turn:t2 transcript:/tmp/a.jsonl -->\n"
+        "- Token lifetime is 15 minutes.\n"
+    ).replace("\n", newline)
+    source = tmp_path / "2026-12-22.md"
+    source.write_bytes(text.encode())
+    chunk = chunk_markdown(text, source=str(source))[1]
+
+    class FakeStore:
+        def __init__(self, **_kwargs):
+            pass
+
+        def query(self, *, filter_expr=""):
+            return _records_for_chunks([chunk], [[0.0]], "fake")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(store_module, "MilvusStore", FakeStore)
+    monkeypatch.setattr(cli_module, "resolve_config", lambda _overrides=None, **_kwargs: MemSearchConfig())
+
+    for extra_args in ([], ["--no-section"]):
+        result = CliRunner().invoke(cli, ["expand", "abc123", "--json-output", *extra_args])
+
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert (payload["start_line"], payload["end_line"]) == (6, 9)
+        assert payload["content"].splitlines()[0] == "## Session 10:00"
+        assert payload["content"].splitlines()[-1] == "- Token lifetime is 15 minutes."
+        assert payload["anchor"]["turn"] == "t2"
+
+
 @pytest.mark.parametrize("extra_args", [[], ["--lines", "2"]], ids=["section", "lines"])
 @pytest.mark.parametrize(("start_line", "warns"), [(9, False), (10, True)], ids=["last-line", "past-end"])
 def test_expand_warns_only_when_chunk_start_line_is_past_end_of_file(
