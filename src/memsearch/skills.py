@@ -21,6 +21,7 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -97,8 +98,13 @@ def _get_task_config(cfg: MemSearchConfig, platform: str) -> PluginMemoryToSkill
 
 
 def _slugify(name: str) -> str:
-    slug = _SLUG_RE.sub("-", name.strip().lower()).strip("-")
-    return slug or "skill"
+    name = unicodedata.normalize("NFC", name.strip().lower())
+    slug = _SLUG_RE.sub("-", name).strip("-") or "skill"
+    # Slugs are ASCII only. When letters from another script are dropped, a short
+    # hash of the name keeps two such names from sharing one candidate directory.
+    if any(char.isalnum() and not char.isascii() for char in name):
+        slug = f"{slug}-{sha1(name.encode('utf-8')).hexdigest()[:8]}"
+    return slug
 
 
 def _skill_body(skill_md: str) -> str:
