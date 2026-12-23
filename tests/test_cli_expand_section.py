@@ -307,3 +307,11 @@ def test_expand_no_section_explicit_lines_take_precedence(
         assert f"lines {expected_start}-{expected_end}" in result.output
         assert expected_content in result.output
     assert "### 10:01" not in result.output
+
+
+def test_extract_section_skips_headings_in_multiline_comments() -> None:
+    lines = ["## Plan", "Keep this", "<!--", "## Old plan", "retired", "-->", "Keep that", "## Next", "Next body"]
+    expected = ("\n".join(lines[:7]), 1, 7)
+    assert _extract_section(lines, 1, 2) == expected
+    assert _extract_section(lines, 7, 2) == expected
+    assert cli_module._chunk_anchor_context(lines, 6) == expected[0]
