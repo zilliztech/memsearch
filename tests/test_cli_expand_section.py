@@ -128,10 +128,13 @@ def test_extract_section_keeps_nested_children_but_excludes_peer() -> None:
     assert content == "## Parent\nintro\n### Child\ndetail"
 
 
-def test_expand_returns_the_chunks_own_section_and_anchor(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("heading", ["10:05", ""], ids=["turn", "preamble"])
+def test_expand_returns_the_chunks_own_section_and_anchor(monkeypatch, tmp_path, heading) -> None:
+    intro = "Deployment notes for the staging cluster."
+    text = f"{intro}\n\n{DAILY_LOG}"
     source = tmp_path / "2026-09-24.md"
-    source.write_text(DAILY_LOG, encoding="utf-8")
-    chunk = next(c for c in chunk_markdown(DAILY_LOG, str(source)) if c.heading == "10:05")
+    source.write_text(text, encoding="utf-8")
+    chunk = next(c for c in chunk_markdown(text, str(source)) if c.heading == heading)
 
     class FakeStore:
         def __init__(self, **_kwargs):
@@ -158,9 +161,14 @@ def test_expand_returns_the_chunks_own_section_and_anchor(monkeypatch, tmp_path)
 
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
-    assert data["start_line"] == 7
-    assert data["content"].startswith("### 10:05")
-    assert data["anchor"]["turn"] == "t2"
+    if heading:
+        assert data["start_line"] == 9
+        assert data["content"].startswith("### 10:05")
+        assert data["anchor"]["turn"] == "t2"
+    else:
+        assert "anchor" not in data
+        assert (data["start_line"], data["end_line"]) == (1, 2)
+        assert data["content"] == intro + "\n"
 
 
 def test_extract_section_ignores_hash_prefixed_non_heading_lines() -> None:
@@ -346,9 +354,23 @@ def test_extract_section_keeps_preamble_above_the_first_heading(max_chunk_size: 
     preamble += ["Rollbacks go through the same pipeline.", ""]
     text = "\n".join(preamble) + "\n" + DAILY_LOG
     chunks = [c for c in chunk_markdown(text, "notes.md", max_chunk_size=max_chunk_size) if c.heading_level == 0]
+    assert chunks
 
     for chunk in chunks:
         content, start, end = _extract_section(text.splitlines(), chunk.start_line, chunk.heading_level)
 
         assert (start, end) == (1, len(preamble))
         assert content == "\n".join(preamble)
+
+
+def test_extract_section_in_headingless_file_starts_at_matched_chunk() -> None:
+    text = "\n\n".join(f"Paragraph {i} about staging and deployment." for i in range(8))
+    lines = text.splitlines()
+    chunks = chunk_markdown(text, "notes.md", max_chunk_size=100, overlap_lines=0)
+    assert len(chunks) >= 3
+
+    for chunk in chunks:
+        content, start, end = _extract_section(lines, chunk.start_line, chunk.heading_level)
+
+        assert (start, end) == (chunk.start_line, len(lines))
+        assert content == "\n".join(lines[chunk.start_line - 1 :])
