@@ -149,29 +149,54 @@ class FileWatcher:
         self._paths = [Path(p).expanduser().resolve() for p in paths]
         self._handler = _MarkdownHandler(callback, debounce_ms=debounce_ms, path_filter=path_filter)
         self._observer = Observer()
+        self._lock = threading.Lock()
+        self._started = False
+        self._stopped = False
 
     def start(self) -> None:
         """Start watching in a background thread."""
-        directories = [p for p in self._paths if p.is_dir()]
-        for p in directories:
-            self._observer.schedule(self._handler, str(p), recursive=True)
-            logger.info("Watching %s", p)
+        with self._lock:
+            if self._stopped:
+                raise RuntimeError("FileWatcher cannot be restarted after stop()")
+            if self._started:
+                return
+            directories = [p for p in self._paths if p.is_dir()]
+            try:
+                for p in directories:
+                    self._observer.schedule(self._handler, str(p), recursive=True)
+                    logger.info("Watching %s", p)
 
-        # Watchdog watches directories, so a file is watched through its parent.
-        files_by_parent: dict[Path, set[str]] = {}
-        for p in self._paths:
-            if p.is_file() and not any(p.is_relative_to(d) for d in directories):
-                files_by_parent.setdefault(p.parent, set()).add(str(p))
-        for parent, files in files_by_parent.items():
-            self._observer.schedule(_SelectedFilesHandler(self._handler, files), str(parent), recursive=False)
-            logger.info("Watching %s", ", ".join(sorted(files)))
-        self._observer.start()
+                # Watchdog watches directories, so a file is watched through its parent.
+                files_by_parent: dict[Path, set[str]] = {}
+                for p in self._paths:
+                    if p.is_file() and not any(p.is_relative_to(d) for d in directories):
+                        files_by_parent.setdefault(p.parent, set()).add(str(p))
+                for parent, files in files_by_parent.items():
+                    self._observer.schedule(_SelectedFilesHandler(self._handler, files), str(parent), recursive=False)
+                    logger.info("Watching %s", ", ".join(sorted(files)))
+                self._observer.start()
+            except Exception:
+                self._stopped = True
+                self._handler.cancel_all()
+                self._observer.unschedule_all()
+                self._observer.stop()
+                if self._observer.is_alive():
+                    self._observer.join()
+                raise
+            self._started = True
 
     def stop(self) -> None:
         """Stop watching."""
+        with self._lock:
+            should_stop = self._started and not self._stopped
+            self._stopped = True
         self._handler.cancel_all()
+        if not should_stop:
+            return
         self._observer.stop()
         self._observer.join()
+        # Cancel any timer scheduled by a dispatch that finished while joining.
+        self._handler.cancel_all()
 
     def __enter__(self) -> FileWatcher:
         self.start()
