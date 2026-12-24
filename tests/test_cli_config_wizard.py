@@ -135,3 +135,15 @@ def test_config_dataclass_positional_arguments_keep_model_second():
     )
     assert llm.model == provider.model == "summary-model"
     assert llm.base_url == provider.base_url == "https://example.test"
+
+
+@pytest.mark.parametrize(("project", "prompts"), [(True, 2), (False, 7)])
+def test_chunk_size_reprompts_for_zero(wizard, project, prompts):
+    target, runner = wizard
+    args = ["config", "init"]
+    if project:
+        args.append("--project")
+        target = config_module.PROJECT_CONFIG_PATH
+    result = runner.invoke(cli_module.cli, args, input="\n" * prompts + "0\n1\n" + "\n" * 30)
+    assert result.exit_code == 0, result.output
+    assert load_config_file(target)["chunking"]["max_chunk_size"] == 1

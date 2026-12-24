@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .watcher import FileWatcher
 
-from .chunker import Chunk, chunk_markdown, clean_content_for_embedding, compute_chunk_id
+from .chunker import Chunk, chunk_markdown, clean_content_for_embedding, compute_chunk_id, validate_max_chunk_size
 from .compact import compact_chunks
 from .embeddings import EmbeddingProvider, get_provider
 from .index_report import IndexFailure, IndexReport, format_error
@@ -73,6 +73,8 @@ class MemSearch:
     description:
         Best-effort collection metadata written during creation. Some backends
         may not return it; indexing and search do not depend on it.
+    max_chunk_size:
+        Maximum number of characters per chunk. Must be a positive integer.
     ignore_files:
         Ignore filenames to discover within each directory index root, such
         as ``[".gitignore"]``. Empty by default for backward compatibility.
@@ -100,6 +102,7 @@ class MemSearch:
         exclude: list[str] | None = None,
         reranker_model: str = "",
     ) -> None:
+        validate_max_chunk_size(max_chunk_size)
         self._paths = [str(p) for p in (paths or [])]
         self._max_chunk_size = max_chunk_size
         self._overlap_lines = overlap_lines
