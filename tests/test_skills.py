@@ -266,6 +266,38 @@ def test_parse_distill_response_filters_incomplete() -> None:
     assert [p["name"] for p in parsed] == ["ok"]
 
 
+@pytest.mark.parametrize(
+    "template",
+    [
+        "Here are the skills I found:\n\n{answer}",
+        "<think>Should I answer {{}} or a skill?</think>\n{answer}",
+        "{answer}\n\nLet me know if you want changes.",
+        '## Reasoning\nWith nothing to add I would return {{"skills": []}}.\n\n## Result\n{answer}',
+    ],
+)
+def test_parse_distill_response_tolerates_text_around_the_json(template: str) -> None:
+    body = 'Send this:\n\n```json\n{"dry_run": true}\n```'
+    answer = json.dumps({"skills": [{"name": "deploy", "description": "Deploy the app.", "body": body}]})
+
+    parsed = skills_mod._parse_distill_response(template.format(answer=answer))
+
+    assert [(p["name"], p["body"]) for p in parsed] == [("deploy", body)]
+
+
+def test_parse_distill_response_keeps_code_fences_in_a_body_with_literal_newlines() -> None:
+    body = 'Send this:\n\n```json\n{\\"dry_run\\": true}\n```'
+    raw = f'{{"skills":[{{"name":"deploy","description":"Deploy the app.","body":"{body}"}}]}}'
+
+    parsed = skills_mod._parse_distill_response(raw)
+
+    assert [p["body"] for p in parsed] == ['Send this:\n\n```json\n{"dry_run": true}\n```']
+
+
+def test_parse_distill_response_rejects_prose_without_json() -> None:
+    with pytest.raises(RuntimeError, match="did not return valid JSON"):
+        skills_mod._parse_distill_response("No workflow came up often enough.")
+
+
 def _body_runner(body: str, name: str = "run-tests"):
     def runner(ctx, prompt: str) -> str:
         return json.dumps(
