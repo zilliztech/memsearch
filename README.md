@@ -160,7 +160,7 @@ today's file in `.memsearch/memory/` and check for a summary of what you discuss
 Use memory-recall to find what we decided about the deployment architecture.
 ```
 
-The web profile also adds a compact MemSearch dock where you can review skill candidates and browse supported files under `.memsearch/` without editing them.
+The web profile also adds a compact MemSearch dock where you can review skill candidates and browse supported files under `.memsearch/` without editing them. Hide it in **Settings → MemSearch** (or set `hideSkillDock: true`) if you prefer a cleaner composer.
 
 > 📖 [DeepSeek Harness Plugin docs](https://zilliztech.github.io/memsearch/platforms/dsh/)
 

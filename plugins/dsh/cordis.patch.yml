@@ -19,6 +19,8 @@
         # Optional overrides — see README.md for the full set. Everything else
         # (summarize provider/model, Milvus, collection, memory dir) comes from
         # memsearch config / environment, mirroring the other platform plugins.
+        #   hideSkillDock (bool, default false)   — hide the web skill-candidate
+        #        dock (also toggled live in Settings → MemSearch)
         #   captureEnabled (bool, default true)   — capture completed turns
         #   injectEnabled (bool, default true)    — remind the agent to use memory-recall
         #   summarizeEnabled (bool, default true) — summarize turns before writing
