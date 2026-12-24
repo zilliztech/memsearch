@@ -138,6 +138,26 @@ def test_compact_llm_flags_override_llm_config(monkeypatch, tmp_path: Path):
     assert captured["llm_api_key"] == "flag-key"
 
 
+def test_compact_key_flag_overrides_missing_legacy_env_ref(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("MEMSEARCH_TEST_LEGACY_KEY", raising=False)
+    config = {"compact": {"api_key": "env:MEMSEARCH_TEST_LEGACY_KEY", "llm_model": "legacy-model"}}
+
+    captured = _run_compact(monkeypatch, tmp_path, config, ["--llm-api-key", "flag-key"])
+
+    assert captured["llm_api_key"] == "flag-key"
+    assert captured["llm_model"] == "legacy-model"
+
+
+def test_compact_url_flag_keeps_configured_key_and_model(monkeypatch, tmp_path: Path):
+    config = {"llm": {"base_url": "https://config.example.com/v1", "api_key": "config-key", "model": "config-model"}}
+
+    captured = _run_compact(monkeypatch, tmp_path, config, ["--llm-base-url", "https://flag.example.com/v1"])
+
+    assert captured["llm_base_url"] == "https://flag.example.com/v1"
+    assert captured["llm_api_key"] == "config-key"
+    assert captured["llm_model"] == "config-model"
+
+
 def test_compact_prompt_file_flag_overrides_prompts_config(monkeypatch, tmp_path: Path):
     config_prompt = tmp_path / "config-prompt.txt"
     config_prompt.write_text("From config:\n{chunks}\n", encoding="utf-8")

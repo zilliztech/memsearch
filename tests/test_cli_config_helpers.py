@@ -69,6 +69,13 @@ def test_build_cli_overrides_maps_only_non_none_values() -> None:
         "prompts": {
             "compact": "prompts/compact.txt",
         },
+        "compact": {
+            "llm_provider": "gemini",
+            "llm_model": "gemini-3-flash-preview",
+            "prompt_file": "prompts/compact.txt",
+            "base_url": "https://llm.example.com",
+            "api_key": "env:LLM_KEY",
+        },
         "chunking": {
             "max_chunk_size": 2048,
             "overlap_lines": 3,

@@ -75,8 +75,6 @@ _PARAM_MAP = {
     "collection": "milvus.collection",
     "milvus_uri": "milvus.uri",
     "milvus_token": "milvus.token",
-    # `compact` flags target the sections that win over the deprecated [compact]
-    # table, so an explicit flag also overrides [llm] / [prompts] in config files.
     "llm_provider": "llm.provider",
     "llm_model": "llm.model",
     "prompt_file": "prompts.compact",
@@ -86,6 +84,16 @@ _PARAM_MAP = {
     "overlap_lines": "chunking.overlap_lines",
     "debounce_ms": "watch.debounce_ms",
     "reranker_model": "reranker.model",
+}
+
+# Override the matching [compact] field too, before config loading resolves
+# any env: reference in a legacy value that the flag replaces.
+_LEGACY_COMPACT_FIELDS = {
+    "llm_provider": "llm_provider",
+    "llm_model": "llm_model",
+    "prompt_file": "prompt_file",
+    "llm_base_url": "base_url",
+    "llm_api_key": "api_key",
 }
 
 
@@ -101,6 +109,8 @@ def _build_cli_overrides(**kwargs) -> dict:
             continue
         section, field = dotted_key.split(".")
         result.setdefault(section, {})[field] = val
+        if param in _LEGACY_COMPACT_FIELDS:
+            result.setdefault("compact", {})[_LEGACY_COMPACT_FIELDS[param]] = val
     return result
 
 
