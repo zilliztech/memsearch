@@ -20,7 +20,7 @@ from .embeddings import EmbeddingProvider, get_provider
 from .index_report import IndexFailure, IndexReport, format_error
 from .io import read_utf8_text_replace
 from .scanner import ScannedFile, scan_paths, should_index_path
-from .store import MilvusStore
+from .store import HEADING_MAX_BYTES, MilvusStore
 
 logger = logging.getLogger(__name__)
 
@@ -528,7 +528,8 @@ def _records_for_chunks(chunks: list[Chunk], embeddings: list[list[float]], mode
                 "embedding": embedding,
                 "content": chunk.content,
                 "source": chunk.source,
-                "heading": chunk.heading,
+                # The full heading line stays in content; an oversized value would reject the whole batch.
+                "heading": chunk.heading.encode()[:HEADING_MAX_BYTES].decode(errors="ignore"),
                 "heading_level": chunk.heading_level,
                 "start_line": chunk.start_line,
                 "end_line": chunk.end_line,

@@ -74,6 +74,10 @@ def _local_open_error_message(exc: Exception, resolved: str, major: int | None) 
     )
 
 
+# Milvus limits VARCHAR values by UTF-8 bytes, not characters.
+HEADING_MAX_BYTES = 1024
+
+
 class MilvusStore:
     """Thin wrapper around ``pymilvus.MilvusClient`` for chunk storage.
 
@@ -154,7 +158,7 @@ class MilvusStore:
         schema.add_field(field_name="content", datatype=DataType.VARCHAR, max_length=65535, enable_analyzer=True)
         schema.add_field(field_name="sparse_vector", datatype=DataType.SPARSE_FLOAT_VECTOR)
         schema.add_field(field_name="source", datatype=DataType.VARCHAR, max_length=1024)
-        schema.add_field(field_name="heading", datatype=DataType.VARCHAR, max_length=1024)
+        schema.add_field(field_name="heading", datatype=DataType.VARCHAR, max_length=HEADING_MAX_BYTES)
         schema.add_field(field_name="heading_level", datatype=DataType.INT64)
         schema.add_field(field_name="start_line", datatype=DataType.INT64)
         schema.add_field(field_name="end_line", datatype=DataType.INT64)
