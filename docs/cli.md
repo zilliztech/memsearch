@@ -341,11 +341,11 @@ provider = "openai"
 | `llm.provider` | string | `""` | LLM provider for `memsearch compact` (empty = compact defaults to openai) |
 | `llm.model` | string | `""` | LLM model override for `memsearch compact` |
 | `llm.base_url` | string | `""` | OpenAI-compatible API base URL |
-| `llm.api_key` | string | `""` | API key (supports `env:VAR_NAME` syntax) |
+| `llm.api_key` | string | `""` | API key (supports `env:VAR_NAME` syntax). Optional for keyless local endpoints set via `base_url` |
 | `llm.providers.<name>.type` | string | `""` | Named provider type for plugin summarization (`openai`, `openai-compatible`, `anthropic`, `gemini`) |
 | `llm.providers.<name>.model` | string | `""` | Default model for a named plugin summarization provider |
 | `llm.providers.<name>.base_url` | string | `""` | OpenAI-compatible API base URL for a named provider |
-| `llm.providers.<name>.api_key` | string | `""` | API key for a named provider (supports `env:VAR_NAME` syntax) |
+| `llm.providers.<name>.api_key` | string | `""` | API key for a named provider (supports `env:VAR_NAME` syntax). Optional for keyless local endpoints set via `base_url` |
 | `plugins.workbuddy.summarize.provider` | string | `""` | Named API provider for WorkBuddy capture. Empty or `native` skips capture. |
 | `plugins.claude-code.summarize.provider` | string | `""` | Claude Code summarize provider route (empty/`native` = native summarizer) |
 | `plugins.claude-code.summarize.model` | string | `""` | Claude Code native model override, or named provider model override |

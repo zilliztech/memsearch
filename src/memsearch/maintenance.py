@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ._maintenance_lock import file_lock as _file_lock
-from .compact import DEFAULT_OPENAI_MODEL, openai_chat_kwargs, summarize_text
+from .compact import DEFAULT_OPENAI_MODEL, openai_chat_kwargs, openai_client_kwargs, summarize_text
 from .config import (
     LLMProviderConfig,
     MemSearchConfig,
@@ -344,13 +344,7 @@ def _run_openai_with_tools(
 ) -> str:
     import openai
 
-    kwargs: dict[str, str] = {}
-    base_url = resolve_env_ref(provider_cfg.base_url) if provider_cfg.base_url else os.environ.get("OPENAI_BASE_URL")
-    if base_url:
-        kwargs["base_url"] = base_url
-    if provider_cfg.api_key:
-        kwargs["api_key"] = resolve_env_ref(provider_cfg.api_key)
-    client = openai.OpenAI(**kwargs)
+    client = openai.OpenAI(**openai_client_kwargs(provider_cfg.base_url or None, provider_cfg.api_key or None))
     messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
     tools = [_openai_memory_tool_schema()]
     model_kwargs = openai_chat_kwargs(model or DEFAULT_OPENAI_MODEL)
