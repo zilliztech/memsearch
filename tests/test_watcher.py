@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from watchdog.events import DirMovedEvent, FileMovedEvent, FileSystemEvent
+from watchdog.events import DirMovedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent, FileSystemEvent
 
 from memsearch.watcher import DEFAULT_DEBOUNCE_MS, FileWatcher, _MarkdownHandler
 
@@ -320,6 +320,70 @@ class TestFileWatcher:
 
             observer_instance.schedule.assert_called_once_with(w._handler, str(target.resolve()), recursive=True)
             observer_instance.start.assert_called_once()
+
+    def test_start_watches_a_file_through_its_parent(self, tmp_path: Path):
+        """A file passed as a path is watched; its siblings are not dispatched."""
+        note = tmp_path / "note.md"
+        note.write_text("# Note")
+        sibling = tmp_path / "other.md"
+
+        with patch("memsearch.watcher.Observer") as MockObserver:
+            observer_instance = MockObserver.return_value
+            w = FileWatcher([note], MagicMock(), debounce_ms=60_000)
+            w.start()
+
+        observer_instance.schedule.assert_called_once()
+        handler, watched = observer_instance.schedule.call_args.args
+        assert watched == str(tmp_path.resolve())
+        assert observer_instance.schedule.call_args.kwargs == {"recursive": False}
+
+        target = str(note.resolve())
+        other = str(sibling.resolve())
+        try:
+            handler.dispatch(FileModifiedEvent(other))
+            handler.dispatch(FileDeletedEvent(other))
+            assert w._handler._pending == {}
+
+            handler.dispatch(FileModifiedEvent(target))
+            assert w._handler._pending == {target: "modified"}
+
+            # Renamed away: only the watched file is reported, as deleted.
+            handler.dispatch(FileMovedEvent(target, other))
+            assert w._handler._pending == {target: "deleted"}
+
+            # Atomic save: the temp file renamed over the target.
+            handler.dispatch(FileMovedEvent(str(tmp_path / "tmp.md"), target))
+            assert w._handler._pending == {target: "modified"}
+        finally:
+            w._handler.cancel_all()
+
+    def test_start_skips_file_inside_watched_directory(self, tmp_path: Path):
+        note = tmp_path / "note.md"
+        note.write_text("# Note")
+
+        with patch("memsearch.watcher.Observer") as MockObserver:
+            observer_instance = MockObserver.return_value
+            w = FileWatcher([tmp_path, note], MagicMock())
+            w.start()
+
+        observer_instance.schedule.assert_called_once_with(w._handler, str(tmp_path.resolve()), recursive=True)
+
+    def test_callback_received_for_watched_file(self, tmp_path: Path):
+        """Integration: editing a watched file reaches the callback; a sibling does not."""
+        note = tmp_path / "note.md"
+        note.write_text("# Note")
+        received: list[Path] = []
+
+        with FileWatcher([note], lambda _event, path: received.append(path), debounce_ms=50):
+            time.sleep(0.3)
+            (tmp_path / "other.md").write_text("# Other")
+            note.write_text("# Note\n\nedited")
+            deadline = time.monotonic() + 5
+            while not received and time.monotonic() < deadline:
+                time.sleep(0.05)
+            time.sleep(0.3)
+
+        assert set(received) == {note.resolve()}
 
     def test_stop_calls_cancel_all_and_observer_stop(self, tmp_path: Path):
         callback = MagicMock()
