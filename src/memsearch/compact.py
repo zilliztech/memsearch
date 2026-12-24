@@ -110,17 +110,34 @@ def openai_chat_kwargs(model: str) -> dict[str, str]:
     return kwargs
 
 
-async def _compact_openai(prompt: str, model: str, *, base_url: str | None = None, api_key: str | None = None) -> str:
-    import openai
+# Sent when a custom endpoint is configured without any key. Local OpenAI-compatible
+# servers (Ollama, vLLM, llama.cpp, LM Studio, ...) usually ignore auth, but the
+# openai SDK refuses to build a client without some api_key.
+KEYLESS_API_KEY_PLACEHOLDER = "no-key-required"
 
-    kwargs: dict = {}
+
+def openai_client_kwargs(base_url: str | None = None, api_key: str | None = None) -> dict[str, str]:
+    """Build ``openai.OpenAI``/``AsyncOpenAI`` kwargs for an LLM provider.
+
+    Explicit values win, then ``OPENAI_BASE_URL``/``OPENAI_API_KEY``. When a custom
+    base URL is set but no key is available anywhere, a placeholder key is used so
+    keyless local endpoints work instead of failing at client construction.
+    """
+    kwargs: dict[str, str] = {}
     resolved_base_url = resolve_env_ref(base_url) if base_url else os.environ.get("OPENAI_BASE_URL")
     if resolved_base_url:
         kwargs["base_url"] = resolved_base_url
     if api_key:
         kwargs["api_key"] = resolve_env_ref(api_key)
+    elif resolved_base_url and not os.environ.get("OPENAI_API_KEY"):
+        kwargs["api_key"] = KEYLESS_API_KEY_PLACEHOLDER
+    return kwargs
 
-    client = openai.AsyncOpenAI(**kwargs)
+
+async def _compact_openai(prompt: str, model: str, *, base_url: str | None = None, api_key: str | None = None) -> str:
+    import openai
+
+    client = openai.AsyncOpenAI(**openai_client_kwargs(base_url, api_key))
     resp = await client.chat.completions.create(
         messages=[{"role": "user", "content": prompt}],
         **openai_chat_kwargs(model),

@@ -273,3 +273,60 @@ async def test_compact_chunks_rejects_prompt_without_chunks_placeholder() -> Non
 async def test_compact_chunks_rejects_unknown_provider() -> None:
     with pytest.raises(ValueError, match="Unknown LLM provider"):
         await compact_module.compact_chunks([{"content": "x"}], llm_provider="unknown")
+
+
+@pytest.mark.parametrize(
+    ("base_url", "api_key", "env", "expected"),
+    [
+        # Keyless local endpoint: placeholder instead of an SDK "api_key must be set" error.
+        (
+            "http://localhost:8000/v1",
+            None,
+            {},
+            {"base_url": "http://localhost:8000/v1", "api_key": compact_module.KEYLESS_API_KEY_PLACEHOLDER},
+        ),
+        (
+            None,
+            None,
+            {"OPENAI_BASE_URL": "http://localhost:8000/v1"},
+            {"base_url": "http://localhost:8000/v1", "api_key": compact_module.KEYLESS_API_KEY_PLACEHOLDER},
+        ),
+        # A key from config or the environment is never replaced.
+        ("http://localhost:8000/v1", "sk-config", {}, {"base_url": "http://localhost:8000/v1", "api_key": "sk-config"}),
+        ("http://localhost:8000/v1", None, {"OPENAI_API_KEY": "sk-env"}, {"base_url": "http://localhost:8000/v1"}),
+        # Official endpoint without a key still lets the SDK report the missing key.
+        (None, None, {}, {}),
+    ],
+)
+def test_openai_client_kwargs_keyless_custom_endpoint(monkeypatch, base_url, api_key, env, expected) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    assert compact_module.openai_client_kwargs(base_url, api_key) == expected
+
+
+@pytest.mark.asyncio
+async def test_summarize_text_openai_compatible_without_key(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeCompletions:
+        async def create(self, **kwargs):
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="summary"))])
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(AsyncOpenAI=FakeAsyncOpenAI))
+
+    result = await compact_module.summarize_text(
+        "prompt", llm_provider="openai-compatible", model="local-model", base_url="http://localhost:8000/v1"
+    )
+
+    assert result == "summary"
+    assert captured == {"base_url": "http://localhost:8000/v1", "api_key": compact_module.KEYLESS_API_KEY_PLACEHOLDER}
