@@ -627,7 +627,9 @@ def _extract_section(
     """Extract the full section containing the chunk.
 
     Walks backward to find the section heading, then forward to the next
-    heading of equal or higher level (or EOF).
+    heading of equal or higher level (or EOF). A preamble spans the lines
+    before the first heading. In a headingless file, expand from the chunk
+    to EOF.
     """
     # Find section start — walk backward to the heading, starting at the
     # chunk's own first line (clamped in case the file shrank since indexing)
@@ -641,12 +643,13 @@ def _extract_section(
 
     # Find section end — walk forward to the next heading of same or higher level
     section_end = len(all_lines)
-    if heading_level > 0:
-        for i in range(start_line, len(all_lines)):
-            m = _HEADING_RE.match(all_lines[i])
-            if m and len(m.group(1)) <= heading_level:
-                section_end = i
-                break
+    for i in range(start_line, len(all_lines)):
+        m = _HEADING_RE.match(all_lines[i])
+        if m and (heading_level == 0 or len(m.group(1)) <= heading_level):
+            section_end = i
+            if heading_level == 0:
+                section_start = 0
+            break
 
     content = "\n".join(all_lines[section_start:section_end])
     return content, section_start + 1, section_end
