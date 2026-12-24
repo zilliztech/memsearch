@@ -2,6 +2,7 @@
 
 import pytest
 
+from memsearch import MemSearch
 from memsearch.chunker import chunk_markdown, clean_content_for_embedding
 
 
@@ -305,6 +306,16 @@ def test_split_section_preserves_anchor_with_body():
 def test_invalid_chunk_size_rejected_before_splitting(size):
     with pytest.raises(ValueError, match="max_chunk_size"):
         chunk_markdown("", max_chunk_size=size)
+
+
+@pytest.mark.parametrize("size", [0, -1, True, 1.5])
+def test_memsearch_rejects_invalid_chunk_size_before_provider_setup(monkeypatch, size):
+    def unexpected_provider(*args, **kwargs):
+        pytest.fail("Invalid chunk sizes must be rejected before loading an embedding provider")
+
+    monkeypatch.setattr("memsearch.core.get_provider", unexpected_provider)
+    with pytest.raises(ValueError, match="max_chunk_size"):
+        MemSearch(max_chunk_size=size)
 
 
 def test_minimum_chunk_size():
