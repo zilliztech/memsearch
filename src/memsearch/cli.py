@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 from contextlib import suppress
 from pathlib import Path
@@ -526,7 +527,11 @@ def expand(
             click.echo(f"Source file not found: {source}", err=True)
             sys.exit(1)
 
-        all_lines = read_utf8_text_replace(source_path).splitlines()
+        # Chunk line numbers count "\n" only. str.splitlines() also breaks on form
+        # feeds, U+2028 and others, which would shift every line after them.
+        all_lines = re.split(r"\r?\n", read_utf8_text_replace(source_path))
+        if not all_lines[-1]:
+            all_lines.pop()
         if start_line > len(all_lines):
             click.echo(
                 f"Warning: chunk start_line {start_line} is past the end of {source} "
@@ -556,8 +561,6 @@ def expand(
                 heading_level,
             )
             anchor_text = expanded
-
-        import re
 
         anchor_match = re.search(
             r"<!--\s*session:(\S+)\s+turn:(\S+)\s+transcript:(\S+)\s*-->",

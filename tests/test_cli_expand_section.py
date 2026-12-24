@@ -69,6 +69,37 @@ def test_expand_lines_keeps_the_selected_turn_anchor(tmp_path: Path, monkeypatch
             assert "anchor" not in data
 
 
+@pytest.mark.parametrize("separator", ["\f", "\v", "\x85", "\u2028"], ids=["form-feed", "vertical-tab", "nel", "ls"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_expand_counts_lines_like_the_chunker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, separator: str, newline: str
+) -> None:
+    """Characters that only str.splitlines() treats as line breaks must not shift the result."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", tmp_path / "no-global.toml")
+
+    text = DAILY_LOG.replace("login redirect", f"login{separator}redirect{separator}loop").replace("\n", newline)
+    journal = tmp_path / "memory.md"
+    journal.write_bytes(text.encode("utf-8"))
+    chunks = chunk_markdown(text, str(journal))
+    records = _records_for_chunks(chunks, [[1.0, float(i)] for i in range(len(chunks))], "fixed")
+    uri = str(tmp_path / "index.db")
+    store = store_module.MilvusStore(uri=uri, dimension=2)
+    try:
+        store.upsert(records)
+    finally:
+        store.close()
+
+    chunk_hash = next(r["chunk_hash"] for r in records if r["heading"] == "10:05")
+    for view in ("--section", "--no-section"):
+        result = CliRunner().invoke(cli, ["expand", chunk_hash, "--milvus-uri", uri, view, "-j"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["content"] == "\n".join(DAILY_LOG.splitlines()[6:])
+        assert (data["start_line"], data["end_line"]) == (7, 9)
+        assert data["anchor"]["turn"] == "t2"
+
+
 def test_extract_section_starts_at_chunk_heading() -> None:
     lines = DAILY_LOG.splitlines()
 
