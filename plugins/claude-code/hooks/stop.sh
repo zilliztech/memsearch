@@ -67,7 +67,14 @@ if [ "$SUMMARIZE_ENABLED" = "false" ]; then
   exit 0
 fi
 
-if [ "$PLUGIN_PLATFORM" = workbuddy ]; then
+if [ "${1:-}" = "--summarize-batch" ]; then
+  PARSED=$(_json_val "$INPUT" memsearch_batch "")
+  LAST_USER_TURN_UUID=""
+elif [ "$PLUGIN_PLATFORM" = claude-code ] && [ "$(_memsearch config get plugins.claude-code.summarize.mode 2>/dev/null || true)" = session ]; then
+  run_python "$SCRIPT_DIR/session_summary.py" record "$MEMSEARCH_DIR" "$TRANSCRIPT_PATH"
+  echo '{}'
+  exit 0
+elif [ "$PLUGIN_PLATFORM" = workbuddy ]; then
   exchange=$(_memsearch transcript "$TRANSCRIPT_PATH" --for-summary) || { echo '{}'; exit 0; }
   PARSED=$(_json_val "$exchange" text "")
   LAST_USER_TURN_UUID=$(_json_val "$exchange" turn "")
@@ -222,6 +229,12 @@ if [ -n "$SUMMARY_FAILURE" ]; then
   SUMMARY="- Memory summary unavailable: ${SUMMARY_FAILURE}; transcript content was omitted. Use the transcript anchor for progressive disclosure."
 fi
 
+if [ "${1:-}" = "--summarize-batch" ]; then
+  [ -z "$SUMMARY_FAILURE" ] || exit 1
+  printf '%s\n' "$SUMMARY"
+  exit 0
+fi
+
 # Append under a session heading, writing the heading lazily on the first
 # content-bearing Stop of this session (SessionStart no longer writes it
 # eagerly, so sessions without summaries leave no stub journals). The
@@ -237,51 +250,8 @@ if [ -n "$SESSION_ID" ]; then
   BLOCK="${BLOCK}<!-- session:${SESSION_ID} turn:${LAST_USER_TURN_UUID} transcript:${TRANSCRIPT_PATH} -->"$'\n'
 fi
 # Buffer stdin before one write to the shell's append-only descriptor.
-run_python -c '
-import os, sys
-if os.name == "nt":
-    import msvcrt
-    msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
-    msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
-entry = sys.stdin.buffer.read()
-if os.name == "nt":
-    import ctypes
-    from ctypes import wintypes
+run_python "$SCRIPT_DIR/journal_append.py" <<<"${BLOCK}${SUMMARY}"$'\n' >> "$MEMORY_FILE"
 
-    class Overlapped(ctypes.Structure):
-        _fields_ = [("internal", ctypes.c_size_t), ("internal_high", ctypes.c_size_t),
-                    ("offset", wintypes.DWORD), ("offset_high", wintypes.DWORD),
-                    ("event", wintypes.HANDLE)]
-
-    # Native children inherit a position, not the MSYS append flag. Request
-    # EOF in the write itself so concurrent processes cannot overwrite entries.
-    position = Overlapped(0, 0, 0xFFFFFFFF, 0xFFFFFFFF, None)
-    count = wintypes.DWORD()
-    write = ctypes.WinDLL("kernel32", use_last_error=True).WriteFile
-    write.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-                      ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(Overlapped)]
-    write.restype = wintypes.BOOL
-    if not write(msvcrt.get_osfhandle(sys.stdout.fileno()), entry, len(entry),
-                 ctypes.byref(count), ctypes.byref(position)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    written = count.value
-else:
-    written = os.write(sys.stdout.fileno(), entry)
-if written != len(entry):
-    raise OSError("Incomplete memory entry append")
-' <<<"${BLOCK}${SUMMARY}"$'\n' >> "$MEMORY_FILE"
-
-# Server mode indexes immediately instead of relying on the watch debounce.
-# Lite mode keeps the SessionStart one-shot index: restarting it after every
-# turn can permanently starve a slow index before it completes.
-_uri="${MILVUS_URI:-$(_memsearch config get milvus.uri 2>/dev/null || echo "")}"
-if [[ "$_uri" == http* ]] || [[ "$_uri" == tcp* ]] || [[ "$_uri" == unix:* ]]; then
-  if [ "$PLUGIN_PLATFORM" = workbuddy ]; then
-    index_workbuddy_memory >/dev/null 2>&1 || true
-  else
-    kill_orphaned_index
-    run_memsearch index "$MEMORY_DIR"
-  fi
-fi
+index_captured_memory
 
 echo '{}'

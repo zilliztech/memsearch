@@ -530,3 +530,37 @@ start_watch() {
   ) </dev/null &>/dev/null &
   echo $! > "$WATCH_PIDFILE"
 }
+
+
+index_captured_memory() {
+  # Server mode indexes immediately instead of relying on the watch debounce.
+  # Lite mode keeps the SessionStart one-shot index: restarting it after every
+  # turn can permanently starve a slow index before it completes.
+  local _uri="${MILVUS_URI:-$(_memsearch config get milvus.uri 2>/dev/null || echo "")}"
+  if [[ "$_uri" == http* ]] || [[ "$_uri" == tcp* ]] || [[ "$_uri" == unix:* ]]; then
+    if [ "$PLUGIN_PLATFORM" = workbuddy ]; then
+      index_workbuddy_memory >/dev/null 2>&1 || true
+    else
+      kill_orphaned_index
+      run_memsearch index "$MEMORY_DIR"
+    fi
+  fi
+}
+
+flush_session_summary() {
+  [ "$PLUGIN_PLATFORM" = claude-code ] || return 0
+  local path
+  path=${2:-$(_json_val "$INPUT" transcript_path "")}
+  [ -f "$path" ] || return 0
+  if [ "$1" = detach ]; then
+    run_python "$SCRIPT_DIR/session_summary.py" detach "$MEMSEARCH_DIR" "$path"
+    return
+  fi
+  [ "$(_memsearch config get plugins.claude-code.summarize.mode 2>/dev/null || true)" = session ] || return 0
+  [ "$(_memsearch config get plugins.claude-code.summarize.enabled 2>/dev/null || true)" != false ] || return 0
+  local result
+  result=$(run_python "$SCRIPT_DIR/session_summary.py" "$1" "$MEMSEARCH_DIR" "$path") || return
+  if [ "$result" = saved ]; then
+    index_captured_memory
+  fi
+}
