@@ -88,6 +88,18 @@ def test_large_section_splits_long_line_after_forced_line_boundary() -> None:
     assert any("tail" in chunk.content for chunk in chunks)
 
 
+@pytest.mark.parametrize("overlap", [0, 1, 2, 5])
+def test_oversized_line_is_not_replayed_as_overlap(overlap):
+    long_line = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    md = f"short\n{long_line}\ntail"
+    chunks = chunk_markdown(md, max_chunk_size=16, overlap_lines=overlap)
+
+    assert chunks[0].content == "short"
+    assert chunks[-1].content == "tail"
+    assert "".join(chunk.content for chunk in chunks[1:-1]) == long_line
+    assert all((chunk.start_line, chunk.end_line) == (2, 2) for chunk in chunks[1:-1])
+
+
 def test_source_and_lines():
     md = "# A\n\nline1\n\n# B\n\nline2"
     chunks = chunk_markdown(md, source="doc.md")
