@@ -68,7 +68,8 @@ async def compact_chunks(
     template = prompt_template or COMPACT_PROMPT
     if "{chunks}" not in template:
         raise ValueError("prompt_template must include the {chunks} placeholder")
-    prompt = template.format(chunks=combined)
+    # Not str.format(): a custom template may contain other braces, such as a JSON example.
+    prompt = template.replace("{chunks}", combined)
 
     if llm_provider == "openai":
         return await _compact_openai(prompt, model or DEFAULT_OPENAI_MODEL, base_url=base_url, api_key=api_key)
