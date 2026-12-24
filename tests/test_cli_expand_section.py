@@ -69,6 +69,37 @@ def test_expand_lines_keeps_the_selected_turn_anchor(tmp_path: Path, monkeypatch
             assert "anchor" not in data
 
 
+@pytest.mark.parametrize("separator", ["\f", "\v", "\x85", "\u2028"], ids=["form-feed", "vertical-tab", "nel", "ls"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_expand_counts_lines_like_the_chunker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, separator: str, newline: str
+) -> None:
+    """Characters that only str.splitlines() treats as line breaks must not shift the result."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", tmp_path / "no-global.toml")
+
+    text = DAILY_LOG.replace("login redirect", f"login{separator}redirect{separator}loop").replace("\n", newline)
+    journal = tmp_path / "memory.md"
+    journal.write_bytes(text.encode("utf-8"))
+    chunks = chunk_markdown(text, str(journal))
+    records = _records_for_chunks(chunks, [[1.0, float(i)] for i in range(len(chunks))], "fixed")
+    uri = str(tmp_path / "index.db")
+    store = store_module.MilvusStore(uri=uri, dimension=2)
+    try:
+        store.upsert(records)
+    finally:
+        store.close()
+
+    chunk_hash = next(r["chunk_hash"] for r in records if r["heading"] == "10:05")
+    for view in ("--section", "--no-section"):
+        result = CliRunner().invoke(cli, ["expand", chunk_hash, "--milvus-uri", uri, view, "-j"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["content"] == "\n".join(DAILY_LOG.splitlines()[6:])
+        assert (data["start_line"], data["end_line"]) == (7, 9)
+        assert data["anchor"]["turn"] == "t2"
+
+
 def test_extract_section_starts_at_chunk_heading() -> None:
     lines = DAILY_LOG.splitlines()
 
@@ -97,10 +128,13 @@ def test_extract_section_keeps_nested_children_but_excludes_peer() -> None:
     assert content == "## Parent\nintro\n### Child\ndetail"
 
 
-def test_expand_returns_the_chunks_own_section_and_anchor(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("heading", ["10:05", ""], ids=["turn", "preamble"])
+def test_expand_returns_the_chunks_own_section_and_anchor(monkeypatch, tmp_path, heading) -> None:
+    intro = "Deployment notes for the staging cluster."
+    text = f"{intro}\n\n{DAILY_LOG}"
     source = tmp_path / "2026-09-24.md"
-    source.write_text(DAILY_LOG, encoding="utf-8")
-    chunk = next(c for c in chunk_markdown(DAILY_LOG, str(source)) if c.heading == "10:05")
+    source.write_text(text, encoding="utf-8")
+    chunk = next(c for c in chunk_markdown(text, str(source)) if c.heading == heading)
 
     class FakeStore:
         def __init__(self, **_kwargs):
@@ -127,9 +161,14 @@ def test_expand_returns_the_chunks_own_section_and_anchor(monkeypatch, tmp_path)
 
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
-    assert data["start_line"] == 7
-    assert data["content"].startswith("### 10:05")
-    assert data["anchor"]["turn"] == "t2"
+    if heading:
+        assert data["start_line"] == 9
+        assert data["content"].startswith("### 10:05")
+        assert data["anchor"]["turn"] == "t2"
+    else:
+        assert "anchor" not in data
+        assert (data["start_line"], data["end_line"]) == (1, 2)
+        assert data["content"] == intro + "\n"
 
 
 def test_extract_section_ignores_hash_prefixed_non_heading_lines() -> None:
@@ -309,9 +348,55 @@ def test_expand_no_section_explicit_lines_take_precedence(
     assert "### 10:01" not in result.output
 
 
+@pytest.mark.parametrize("max_chunk_size", [1500, 60], ids=["whole", "split"])
+def test_extract_section_keeps_preamble_above_the_first_heading(max_chunk_size: int) -> None:
+    preamble = ["---", "title: Deploy notes", "---", "", "Staging is deployed from the release branch.", ""]
+    preamble += ["Rollbacks go through the same pipeline.", ""]
+    text = "\n".join(preamble) + "\n" + DAILY_LOG
+    chunks = [c for c in chunk_markdown(text, "notes.md", max_chunk_size=max_chunk_size) if c.heading_level == 0]
+    assert chunks
+
+    for chunk in chunks:
+        content, start, end = _extract_section(text.splitlines(), chunk.start_line, chunk.heading_level)
+
+        assert (start, end) == (1, len(preamble))
+        assert content == "\n".join(preamble)
+
+
+def test_extract_section_in_headingless_file_starts_at_matched_chunk() -> None:
+    text = "\n\n".join(f"Paragraph {i} about staging and deployment." for i in range(8))
+    lines = text.splitlines()
+    chunks = chunk_markdown(text, "notes.md", max_chunk_size=100, overlap_lines=0)
+    assert len(chunks) >= 3
+
+    for chunk in chunks:
+        content, start, end = _extract_section(lines, chunk.start_line, chunk.heading_level)
+
+        assert (start, end) == (chunk.start_line, len(lines))
+        assert content == "\n".join(lines[chunk.start_line - 1 :])
+
+
 def test_extract_section_skips_headings_in_multiline_comments() -> None:
     lines = ["## Plan", "Keep this", "<!--", "## Old plan", "retired", "-->", "Keep that", "## Next", "Next body"]
     expected = ("\n".join(lines[:7]), 1, 7)
     assert _extract_section(lines, 1, 2) == expected
     assert _extract_section(lines, 7, 2) == expected
     assert cli_module._chunk_anchor_context(lines, 6) == expected[0]
+
+
+@pytest.mark.parametrize(("max_chunk_size", "expected_chunks"), [(1500, 1), (50, 2)], ids=["whole", "split"])
+def test_preamble_skips_commented_heading_and_stops_before_first_session(
+    max_chunk_size: int, expected_chunks: int
+) -> None:
+    intro = "Staging deployment notes.\n<!--\n## Old plan\nretired\n-->\nWait 47 minutes before rollback.\n"
+    text = intro + "\n" + DAILY_LOG
+    chunks = chunk_markdown(text, "notes.md", max_chunk_size=max_chunk_size, overlap_lines=0)
+    preamble = [c for c in chunks if c.heading_level == 0]
+    assert len(preamble) == expected_chunks
+    assert any("47 minutes" in c.content for c in preamble)
+    assert all(c.heading != "Old plan" for c in chunks)
+
+    lines = text.splitlines()
+    for chunk in preamble:
+        assert _extract_section(lines, chunk.start_line, chunk.heading_level) == (intro, 1, 7)
+        assert cli_module._chunk_anchor_context(lines, chunk.start_line - 1) == intro

@@ -544,7 +544,7 @@ Start a long-running file watcher that monitors directories for markdown file ch
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `PATHS` | | *(required)* | One or more directories to watch |
+| `PATHS` | | *(required)* | One or more directories or markdown files to watch |
 | `--debounce-ms` | | `1500` | Debounce delay in milliseconds; multiple rapid changes to the same file within this window are collapsed into a single re-index |
 | `--provider` | `-p` | `openai` | Embedding provider |
 | `--model` | `-m` | provider default | Override the embedding model |
@@ -583,7 +583,7 @@ Watching 2 path(s) for changes... (Ctrl+C to stop)
 
 - **Initial index on startup.** The watcher indexes all existing files before it starts monitoring. Content-hash dedup means unchanged files are skipped with zero API calls — only genuinely new or modified content is embedded.
 - **Debounce.** Editors that write files in multiple steps (e.g., write temp file, then rename) can trigger several events in quick succession. The debounce window collapses these into one re-index operation.
-- **Recursive.** The watcher monitors all subdirectories recursively.
+- **Recursive.** The watcher monitors all subdirectories recursively. A file passed directly is watched on its own, without its siblings.
 - **Same exclusions as index.** The initial scan and later created/modified events use the same root-bounded ignore matcher. Run a full directory index after changing rules to clean up content indexed under older rules.
 - **Singleton behavior.** Only one watcher process should run per directory set. Running multiple watchers on the same paths will cause duplicate indexing work (though dedup by content hash means the index stays consistent).
 - **Stop with Ctrl+C.** The watcher runs until you interrupt it.

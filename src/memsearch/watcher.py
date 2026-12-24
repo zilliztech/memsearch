@@ -7,7 +7,12 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.events import (
+    FileDeletedEvent,
+    FileModifiedEvent,
+    FileSystemEvent,
+    FileSystemEventHandler,
+)
 from watchdog.observers import Observer
 
 logger = logging.getLogger(__name__)
@@ -92,13 +97,33 @@ class _MarkdownHandler(FileSystemEventHandler):
             self._pending.clear()
 
 
+class _SelectedFilesHandler(FileSystemEventHandler):
+    """Forward the events of selected files from a watched parent directory."""
+
+    def __init__(self, handler: _MarkdownHandler, files: set[str]) -> None:
+        self._handler = handler
+        self._files = files
+
+    def dispatch(self, event: FileSystemEvent) -> None:
+        if event.is_directory:
+            return
+        if event.event_type == "moved":
+            # Only the watched side of a rename matters; siblings are not ours.
+            if event.src_path in self._files:
+                self._handler.dispatch(FileDeletedEvent(event.src_path))
+            if event.dest_path in self._files:
+                self._handler.dispatch(FileModifiedEvent(event.dest_path))
+        elif event.src_path in self._files:
+            self._handler.dispatch(event)
+
+
 class FileWatcher:
     """Watch directories for markdown file changes.
 
     Parameters
     ----------
     paths:
-        Directories to watch.
+        Directories or individual files to watch.
     callback:
         Called with ``(event_type, file_path)`` on change.
         ``event_type`` is one of ``"created"``, ``"modified"``, ``"deleted"``.
@@ -127,10 +152,19 @@ class FileWatcher:
 
     def start(self) -> None:
         """Start watching in a background thread."""
+        directories = [p for p in self._paths if p.is_dir()]
+        for p in directories:
+            self._observer.schedule(self._handler, str(p), recursive=True)
+            logger.info("Watching %s", p)
+
+        # Watchdog watches directories, so a file is watched through its parent.
+        files_by_parent: dict[Path, set[str]] = {}
         for p in self._paths:
-            if p.is_dir():
-                self._observer.schedule(self._handler, str(p), recursive=True)
-                logger.info("Watching %s", p)
+            if p.is_file() and not any(p.is_relative_to(d) for d in directories):
+                files_by_parent.setdefault(p.parent, set()).add(str(p))
+        for parent, files in files_by_parent.items():
+            self._observer.schedule(_SelectedFilesHandler(self._handler, files), str(parent), recursive=False)
+            logger.info("Watching %s", ", ".join(sorted(files)))
         self._observer.start()
 
     def stop(self) -> None:

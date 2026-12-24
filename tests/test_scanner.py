@@ -163,6 +163,39 @@ def test_should_index_path_matches_directory_scan_behavior(tmp_path: Path):
     assert not should_index_path(hidden, [tmp_path], ignore_files=[".gitignore"])
 
 
+@pytest.mark.parametrize(
+    ("rule", "exclude", "expected"),
+    [
+        ("notes/", [], False),
+        ("notes/*.md", [], True),
+        ("", ["notes/", "!notes/keep.md"], False),
+    ],
+)
+def test_watcher_matches_scan_when_a_file_is_reincluded(tmp_path: Path, rule, exclude, expected):
+    note = tmp_path / "notes" / "keep.md"
+    note.parent.mkdir()
+    note.write_text("# Keep")
+    (tmp_path / ".gitignore").write_text(rule)
+    (note.parent / ".gitignore").write_text("!keep.md\n")
+
+    files = scan_paths([tmp_path], ignore_files=[".gitignore"], exclude=exclude)
+    assert [f.path for f in files] == ([note] if expected else [])
+    assert should_index_path(note, [tmp_path], ignore_files=[".gitignore"], exclude=exclude) is expected
+
+
+def test_watcher_checks_other_roots_after_skipping_a_directory(tmp_path: Path):
+    note = tmp_path / "docs" / "notes" / "keep.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("# Keep")
+    (tmp_path / "docs" / ".gitignore").write_text("notes/\n")
+
+    assert not should_index_path(note, [tmp_path], ignore_files=[".gitignore"])
+    for root in (note.parent, note):
+        roots = [tmp_path, root]
+        assert [f.path for f in scan_paths(roots, ignore_files=[".gitignore"])] == [note]
+        assert should_index_path(note, roots, ignore_files=[".gitignore"])
+
+
 def test_ignore_file_names_cannot_escape_index_root(tmp_path: Path):
     with pytest.raises(ValueError, match="without directory components"):
         scan_paths([tmp_path], ignore_files=["../.gitignore"])

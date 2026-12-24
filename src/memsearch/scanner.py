@@ -148,19 +148,23 @@ class _RootIgnoreMatcher:
             specs.append(GitIgnoreSpec.from_lines(lines))
         self._specs_by_directory[directory] = tuple(specs)
 
-    def load_ancestors(self, path: Path) -> None:
-        """Load ignore files from the root through the path's parent."""
+    def allows_file(self, path: Path) -> bool:
+        """Check a watch event using the same directory pruning as scan_paths."""
         path = path.resolve()
         try:
             relative_parent = path.parent.relative_to(self.root)
         except ValueError:
-            return
+            return False
 
         directory = self.root
         self.load_directory(directory)
         for part in relative_parent.parts:
             directory /= part
+            # A scan never reads rules inside a directory it skips.
+            if self.is_ignored(directory, is_directory=True):
+                return False
             self.load_directory(directory)
+        return not self.is_ignored(path)
 
     def is_ignored(self, path: Path, *, is_directory: bool = False) -> bool:
         """Return whether *path* is excluded by the currently loaded rules."""
@@ -232,9 +236,7 @@ def should_index_path(
             continue
         if not policy.enabled:
             return True
-        matcher = policy.matcher(root)
-        matcher.load_ancestors(candidate)
-        if not matcher.is_ignored(candidate):
+        if policy.matcher(root).allows_file(candidate):
             return True
     return False
 
