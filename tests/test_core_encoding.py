@@ -81,3 +81,15 @@ async def test_index_file_fits_long_heading_into_the_heading_field(tmp_path: Pat
     assert title.startswith(record["heading"])
     assert 1021 <= len(record["heading"].encode()) <= HEADING_MAX_BYTES
     assert title in record["content"]
+
+
+@pytest.mark.asyncio
+async def test_index_file_keeps_first_heading_after_utf8_bom(tmp_path: Path) -> None:
+    note = tmp_path / "bom.md"
+    note.write_bytes(b"\xef\xbb\xbf# First\n\nalpha\n\n# Second\n\nbeta\n")
+    ms, store = make_memsearch()
+
+    assert await ms.index_file(note) == 2
+
+    assert [r["heading"] for r in store.records] == ["First", "Second"]
+    assert store.records[0]["content"].startswith("# First")
