@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +29,7 @@ def scan_paths(
     ignore_hidden: bool = True,
     ignore_files: list[str] | tuple[str, ...] | None = None,
     exclude: list[str] | tuple[str, ...] | None = None,
+    on_error: Callable[[OSError], None] | None = None,
 ) -> list[ScannedFile]:
     """Recursively scan *paths* for markdown files.
 
@@ -36,10 +38,20 @@ def scan_paths(
     skipped when *ignore_hidden* is ``True``. Ignore files are discovered at
     each directory within an explicit directory root and never from a parent
     directory. Explicit file paths always remain eligible for indexing.
+    Directory listing errors are logged and passed to ``on_error`` unless
+    the directory disappeared during traversal.
     """
     results: list[ScannedFile] = []
     seen: set[str] = set()
     policy = IgnorePolicy(ignore_files=ignore_files, exclude=exclude)
+
+    def handle_walk_error(error: OSError) -> None:
+        if isinstance(error, FileNotFoundError):
+            logger.warning("Skipping %s: directory no longer exists", error.filename)
+            return
+        logger.warning("Cannot scan directory: %s", error)
+        if on_error is not None:
+            on_error(error)
 
     for p in paths:
         root = Path(p).expanduser().resolve()
@@ -47,7 +59,7 @@ def scan_paths(
             _maybe_add(root, extensions, seen, results)
         elif root.is_dir():
             matcher = policy.matcher(root)
-            for dirpath, dirnames, filenames in os.walk(root, onerror=_handle_walk_error):
+            for dirpath, dirnames, filenames in os.walk(root, onerror=handle_walk_error):
                 directory = Path(dirpath)
                 matcher.load_directory(directory)
                 if ignore_hidden:
@@ -68,14 +80,6 @@ def scan_paths(
 
     results.sort(key=lambda f: f.path)
     return results
-
-
-def _handle_walk_error(error: OSError) -> None:
-    # Cleanup treats every unlisted source as deleted. Only a directory that
-    # disappeared during the walk can safely be skipped.
-    if not isinstance(error, FileNotFoundError):
-        raise error
-    logger.warning("Skipping %s: directory no longer exists", error.filename)
 
 
 def _maybe_add(

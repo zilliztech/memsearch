@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import json
 import os
 import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
+from click.testing import CliRunner
 
+from memsearch.cli import cli
+from memsearch.config import MemSearchConfig
 from memsearch.core import MemSearch
 
 
@@ -162,31 +167,78 @@ async def test_directory_index_prunes_deleted_sources_inside_that_directory(tmp_
     assert store.deleted_sources == [str(stale)]
 
 
-@pytest.mark.asyncio
-async def test_directory_scan_failure_does_not_prune_unreadable_subtree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    docs = tmp_path / "docs"
-    note = write_note(docs / "nested" / "keep.md", "# Keep\n\nalpha\n")
-    ms, store = make_memsearch([docs])
-    await ms.index()
-
+def fail_directory_scan(monkeypatch: pytest.MonkeyPatch, directory: Path, code: int = errno.EACCES) -> None:
     scandir = os.scandir
 
     def deny_nested(path):
-        if Path(path) == note.parent:
-            raise PermissionError("cannot list nested")
+        if path == directory or path == str(directory):
+            raise OSError(code, "cannot list directory", str(directory))
         return scandir(path)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "scandir", deny_nested)
-        with pytest.raises(PermissionError, match="cannot list nested"):
-            await ms.index()
+    monkeypatch.setattr(os, "scandir", deny_nested)
 
-    assert store.indexed_sources() == {str(note)}
-    note.unlink()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EIO])
+async def test_incomplete_scan_indexes_readable_files_and_defers_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog, code: int
+) -> None:
+    docs = tmp_path / "docs"
+    other = tmp_path / "other"
+    note = write_note(docs / "nested" / "keep.md", "# Keep\n\nalpha\n")
+    visible = write_note(docs / "visible.md", "old content")
+    deleted = write_note(other / "deleted.md", "remove me")
+    ms, store = make_memsearch([docs, other])
     await ms.index()
-    assert store.indexed_sources() == set()
+    old = store.hashes_by_source(str(visible))
+    write_note(visible, "new content")
+    added = write_note(other / "new.md", "another note")
+    deleted.unlink()
+
+    with monkeypatch.context() as patch:
+        fail_directory_scan(patch, note.parent, code)
+        report = await ms.index_with_report()
+
+    assert report.status == "degraded"
+    assert report.indexed_files == report.total_files == 2
+    assert report.indexed_chunks == 2
+    assert [failure.path for failure in report.failed_files] == [str(note.parent)]
+    assert "cannot list directory" in caplog.text
+    assert store.indexed_sources() == {str(p) for p in (note, visible, deleted, added)}
+    assert store.hashes_by_source(str(visible)).isdisjoint(old)
+    assert store.deleted_sources == []
+    note.unlink()
+    assert (await ms.index_with_report()).status == "ok"
+    assert store.indexed_sources() == {str(visible), str(added)}
+
+
+def test_watch_starts_after_incomplete_initial_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = tmp_path / ".memsearch" / "memory"
+    note = write_note(docs / "nested" / "keep.md", "keep this note")
+    visible = write_note(docs / "visible.md", "readable note")
+    ms, store = make_memsearch([docs])
+    fail_directory_scan(monkeypatch, note.parent)
+    monkeypatch.setenv("MEMSEARCH_DIR", str(docs.parent))
+    monkeypatch.setattr("memsearch.cli.resolve_config", lambda *args, **kwargs: MemSearchConfig())
+    monkeypatch.setattr("memsearch.core.MemSearch", lambda *args, **kwargs: ms)
+    monkeypatch.setattr(ms, "close", lambda: None)
+    started = []
+
+    def start_watch(**kwargs):
+        started.append(True)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ms, "watch", start_watch)
+    result = CliRunner().invoke(cli, ["watch", str(docs)])
+
+    assert result.exit_code == 0, result.output
+    assert started
+    assert store.indexed_sources() == {str(visible)}
+    state = json.loads((docs.parent / ".index-state.json").read_text(encoding="utf-8"))
+    assert state["status"] == "degraded"
+    assert state["operation"] == "watch"
+    assert state["indexed_files"] == 1
+    assert state["failed_files"][0]["path"] == str(note.parent)
 
 
 @pytest.mark.asyncio

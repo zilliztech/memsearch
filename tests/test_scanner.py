@@ -213,10 +213,12 @@ def test_scan_skips_directory_removed_during_walk(tmp_path: Path, monkeypatch: p
     scandir = os.scandir
 
     def remove_then_scan(path):
-        if Path(path) == gone:
+        if path == gone or path == str(gone):
             gone.rmdir()
         return scandir(path)
 
     monkeypatch.setattr(os, "scandir", remove_then_scan)
-    assert [entry.path for entry in scan_paths([tmp_path])] == [keep]
+    errors = []
+    assert [entry.path for entry in scan_paths([tmp_path], on_error=errors.append)] == [keep]
+    assert errors == []
     assert not gone.exists()

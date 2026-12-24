@@ -129,7 +129,8 @@ Scan all configured paths and index every markdown file (`.md`, `.markdown`) int
 **Behavior:**
 
 - **Incremental by default.** Only new or changed chunks are embedded. Unchanged chunks are skipped via content-hash dedup.
-- **Stale cleanup.** Chunks from deleted files under configured directory paths are automatically removed. Explicit file paths are partial updates and do not prune other indexed sources. If listing a directory fails with a permission or I/O error, the scan raises before cleanup so the unreadable files stay indexed.
+- **Stale cleanup.** Chunks from deleted files under configured directory paths are automatically removed. Explicit file paths are partial updates and do not prune other indexed sources.
+- **Incomplete scans.** If a permission or I/O error prevents listing a directory, MemSearch logs a warning, indexes readable files, and defers stale source cleanup until the next complete scan. `index_with_report()` reports `degraded` and lists the affected paths in `failed_files`. An unreadable subdirectory still allows `watch` to start.
 - **Deleted content.** If a section is removed from a file, its old chunks are cleaned up on the next `index()` call.
 - **Optional exclusions.** Ignore discovery is disabled unless `ignore_files` or `exclude` is provided. Rules never come from a parent of an explicit directory root, and `watch()` uses the same matcher.
 
