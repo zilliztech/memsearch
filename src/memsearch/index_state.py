@@ -123,7 +123,7 @@ def record_index_report(
         state["last_success_at"] = now
     else:
         state["last_failed_at"] = now
-        state["last_error"] = f"{len(report.failed_files)} file(s) failed during indexing."
+        state["last_error"] = f"{len(report.failed_files)} path(s) failed during indexing."
 
     _try_save_index_state(state_path, state)
 

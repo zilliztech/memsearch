@@ -141,10 +141,12 @@ class MemSearch:
     async def index_with_report(self, *, force: bool = False) -> IndexReport:
         """Scan paths and index all markdown files with structured status."""
         self._store._ensure_collection_for_write()
+        scan_errors: list[OSError] = []
         files = scan_paths(
             self._paths,
             ignore_files=self._ignore_files,
             exclude=self._exclude,
+            on_error=scan_errors.append,
         )
         total = 0
         failed_files: list[IndexFailure] = []
@@ -158,10 +160,8 @@ class MemSearch:
                 failed_files.append(IndexFailure(path=str(f.path), error=format_error(exc)))
                 logger.exception("Failed to index %s, skipping", f.path)
 
-        # Clean up deleted files only inside directory roots from this run.
-        # Explicit file paths are partial updates and must not prune unrelated
-        # sources from the collection.
-        cleanup_roots = _cleanup_roots_for_paths(self._paths)
+        # A partial listing cannot distinguish deleted files from unreadable ones.
+        cleanup_roots = [] if scan_errors else _cleanup_roots_for_paths(self._paths)
         if cleanup_roots:
             indexed_sources = self._store.indexed_sources()
             for source in indexed_sources:
@@ -169,11 +169,16 @@ class MemSearch:
                     self._store.delete_by_source(source)
                     logger.info("Removed stale chunks for deleted file: %s", source)
 
+        # Directory errors affect scan health, not the number of files processed.
+        indexed_files = len(files) - len(failed_files)
+        if scan_errors:
+            logger.warning("Incomplete directory scan, skipping stale source cleanup")
+            failed_files.extend(IndexFailure(path=str(e.filename or ""), error=format_error(e)) for e in scan_errors)
         if failed_files:
             logger.warning(
-                "Indexed %d chunks from %d files (%d files failed)",
+                "Indexed %d chunks from %d files (failed paths: %d)",
                 total,
-                len(files) - len(failed_files),
+                indexed_files,
                 len(failed_files),
             )
         else:
@@ -181,7 +186,7 @@ class MemSearch:
         return IndexReport(
             indexed_chunks=total,
             total_files=len(files),
-            indexed_files=len(files) - len(failed_files),
+            indexed_files=indexed_files,
             failed_files=tuple(failed_files),
         )
 
