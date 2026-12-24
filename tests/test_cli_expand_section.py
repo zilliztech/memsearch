@@ -69,7 +69,8 @@ def test_expand_lines_keeps_the_selected_turn_anchor(tmp_path: Path, monkeypatch
             assert "anchor" not in data
 
 
-@pytest.mark.parametrize(("separator", "newline"), [("\f", "\n"), ("\u2028", "\n"), ("\u2028", "\r\n")])
+@pytest.mark.parametrize("separator", ["\f", "\v", "\x85", "\u2028"], ids=["form-feed", "vertical-tab", "nel", "ls"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
 def test_expand_counts_lines_like_the_chunker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, separator: str, newline: str
 ) -> None:
