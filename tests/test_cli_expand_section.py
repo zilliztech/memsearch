@@ -338,3 +338,17 @@ def test_expand_no_section_explicit_lines_take_precedence(
         assert f"lines {expected_start}-{expected_end}" in result.output
         assert expected_content in result.output
     assert "### 10:01" not in result.output
+
+
+@pytest.mark.parametrize("max_chunk_size", [1500, 60], ids=["whole", "split"])
+def test_extract_section_keeps_preamble_above_the_first_heading(max_chunk_size: int) -> None:
+    preamble = ["---", "title: Deploy notes", "---", "", "Staging is deployed from the release branch.", ""]
+    preamble += ["Rollbacks go through the same pipeline.", ""]
+    text = "\n".join(preamble) + "\n" + DAILY_LOG
+    chunks = [c for c in chunk_markdown(text, "notes.md", max_chunk_size=max_chunk_size) if c.heading_level == 0]
+
+    for chunk in chunks:
+        content, start, end = _extract_section(text.splitlines(), chunk.start_line, chunk.heading_level)
+
+        assert (start, end) == (1, len(preamble))
+        assert content == "\n".join(preamble)
