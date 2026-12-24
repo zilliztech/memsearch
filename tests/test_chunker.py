@@ -314,6 +314,21 @@ def test_split_section_preserves_anchor_with_body():
     assert all(chunk.source == "daily.md" and chunk.heading == "10:00" for chunk in chunks)
 
 
+def test_heading_inside_multiline_comment_keeps_section_intact():
+    md = "## Plan\nKeep this\n<!--\n## Old plan\nretired\n-->\nKeep that\n## Next\nNext body"
+    chunks = chunk_markdown(md)
+    assert [chunk.heading for chunk in chunks] == ["Plan", "Next"]
+    first = chunks[0]
+    assert (first.start_line, first.end_line) == (1, 7)
+    assert first.content == md.split("\n## Next")[0]
+    assert clean_content_for_embedding(first.content) == "## Plan\nKeep this\n\nKeep that"
+
+
+def test_unclosed_comment_does_not_hide_later_headings():
+    chunks = chunk_markdown("## Plan\nStart\n<!-- unfinished\n## Next\nNext body")
+    assert [chunk.heading for chunk in chunks] == ["Plan", "Next"]
+
+
 @pytest.mark.parametrize("size", [0, -1])
 def test_invalid_chunk_size_rejected_before_splitting(size):
     with pytest.raises(ValueError, match="max_chunk_size"):

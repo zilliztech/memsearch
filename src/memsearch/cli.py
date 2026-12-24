@@ -11,7 +11,7 @@ from pathlib import Path
 
 import click
 
-from .chunker import _HEADING_RE
+from .chunker import _HEADING_RE, _heading_lines
 from .compact import DEFAULT_OPENAI_MODEL
 from .config import (
     GLOBAL_CONFIG_PATH,
@@ -610,11 +610,12 @@ def _chunk_anchor_context(window: list[str], offset: int) -> str:
     if not 0 <= offset < len(window):
         return ""
     # The chunker starts a new section at every heading, regardless of depth.
+    heading_lines = _heading_lines(window)
     start = offset
-    while start > 0 and not _HEADING_RE.match(window[start]):
+    while start > 0 and not _HEADING_RE.match(heading_lines[start]):
         start -= 1
     end = offset + 1
-    while end < len(window) and not _HEADING_RE.match(window[end]):
+    while end < len(window) and not _HEADING_RE.match(heading_lines[end]):
         end += 1
     return "\n".join(window[start:end])
 
@@ -633,10 +634,11 @@ def _extract_section(
     """
     # Find section start — walk backward to the heading, starting at the
     # chunk's own first line (clamped in case the file shrank since indexing)
+    heading_lines = _heading_lines(all_lines)
     section_start = start_line - 1  # 0-indexed
     if heading_level > 0:
         for i in range(min(start_line, len(all_lines)) - 1, -1, -1):
-            m = _HEADING_RE.match(all_lines[i])
+            m = _HEADING_RE.match(heading_lines[i])
             if m and len(m.group(1)) <= heading_level:
                 section_start = i
                 break
@@ -644,7 +646,7 @@ def _extract_section(
     # Find section end — walk forward to the next heading of same or higher level
     section_end = len(all_lines)
     for i in range(start_line, len(all_lines)):
-        m = _HEADING_RE.match(all_lines[i])
+        m = _HEADING_RE.match(heading_lines[i])
         if m and (heading_level == 0 or len(m.group(1)) <= heading_level):
             section_end = i
             if heading_level == 0:

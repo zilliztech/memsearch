@@ -374,3 +374,29 @@ def test_extract_section_in_headingless_file_starts_at_matched_chunk() -> None:
 
         assert (start, end) == (chunk.start_line, len(lines))
         assert content == "\n".join(lines[chunk.start_line - 1 :])
+
+
+def test_extract_section_skips_headings_in_multiline_comments() -> None:
+    lines = ["## Plan", "Keep this", "<!--", "## Old plan", "retired", "-->", "Keep that", "## Next", "Next body"]
+    expected = ("\n".join(lines[:7]), 1, 7)
+    assert _extract_section(lines, 1, 2) == expected
+    assert _extract_section(lines, 7, 2) == expected
+    assert cli_module._chunk_anchor_context(lines, 6) == expected[0]
+
+
+@pytest.mark.parametrize(("max_chunk_size", "expected_chunks"), [(1500, 1), (50, 2)], ids=["whole", "split"])
+def test_preamble_skips_commented_heading_and_stops_before_first_session(
+    max_chunk_size: int, expected_chunks: int
+) -> None:
+    intro = "Staging deployment notes.\n<!--\n## Old plan\nretired\n-->\nWait 47 minutes before rollback.\n"
+    text = intro + "\n" + DAILY_LOG
+    chunks = chunk_markdown(text, "notes.md", max_chunk_size=max_chunk_size, overlap_lines=0)
+    preamble = [c for c in chunks if c.heading_level == 0]
+    assert len(preamble) == expected_chunks
+    assert any("47 minutes" in c.content for c in preamble)
+    assert all(c.heading != "Old plan" for c in chunks)
+
+    lines = text.splitlines()
+    for chunk in preamble:
+        assert _extract_section(lines, chunk.start_line, chunk.heading_level) == (intro, 1, 7)
+        assert cli_module._chunk_anchor_context(lines, chunk.start_line - 1) == intro

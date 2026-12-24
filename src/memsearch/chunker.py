@@ -14,6 +14,14 @@ _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _MIN_MEANINGFUL_LEN = 2
 
 
+def _heading_lines(lines: list[str]) -> list[str]:
+    """Mask heading markers inside complete comments without changing line numbers."""
+    if not any("<!--" in line for line in lines):
+        return lines
+    masked = _HTML_COMMENT_RE.sub(lambda m: m[0].replace("\n#", "\n "), "\n".join(lines))
+    return masked.split("\n")
+
+
 def clean_content_for_embedding(text: str) -> str:
     """Strip metadata noise from chunk content before embedding.
 
@@ -100,7 +108,7 @@ def chunk_markdown(
     lines = text.split("\n")
     # Find all heading positions
     heading_positions: list[tuple[int, int, str]] = []  # (line_idx, level, title)
-    for i, line in enumerate(lines):
+    for i, line in enumerate(_heading_lines(lines)):
         m = _HEADING_RE.match(line)
         if m:
             heading_positions.append((i, len(m.group(1)), m.group(2).strip()))
