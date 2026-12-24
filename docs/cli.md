@@ -330,7 +330,7 @@ provider = "openai"
 | `embedding.batch_size` | int | `0` | Embedding batch size (0 = provider default) |
 | `embedding.base_url` | string | `""` | OpenAI-compatible API base URL (empty = SDK default) |
 | `embedding.api_key` | string | `""` | API key for embedding provider (supports `env:VAR_NAME` syntax) |
-| `chunking.max_chunk_size` | int | `1500` | Maximum chunk size in characters |
+| `chunking.max_chunk_size` | int | `1500` | Maximum chunk size in characters (at least 1) |
 | `chunking.overlap_lines` | int | `2` | Number of overlapping lines between adjacent chunks |
 | `indexing.ignore_files` | list[string] | `[]` | Ignore filenames discovered within each directory index root; new `config init` files write `[".gitignore"]` |
 | `indexing.exclude` | list[string] | `[]` | Additional gitignore-style patterns relative to each index root |

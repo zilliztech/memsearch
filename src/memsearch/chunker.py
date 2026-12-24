@@ -85,6 +85,12 @@ def compute_chunk_id(
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
+def validate_max_chunk_size(size: int) -> None:
+    """Ensures each split can consume at least one character."""
+    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+        raise ValueError("max_chunk_size must be a positive integer")
+
+
 def chunk_markdown(
     text: str,
     source: str = "",
@@ -98,6 +104,7 @@ def chunk_markdown(
     paragraph boundaries.  A small *overlap_lines* context is carried
     forward to preserve continuity.
     """
+    validate_max_chunk_size(max_chunk_size)
     lines = text.split("\n")
     # Find all heading positions
     heading_positions: list[tuple[int, int, str]] = []  # (line_idx, level, title)
@@ -215,6 +222,13 @@ def _split_large_section(
             current_lines.pop()
             content = "\n".join(current_lines).strip()
             _emit_bounded(content, base_line + current_start + 1, base_line + i)
+            # A full line leaves no space for overlap. Carrying it forward
+            # would split and index it again when the following line arrives.
+            if len(line) >= max_size:
+                _emit_bounded(line, base_line + i + 1, base_line + i + 1)
+                current_lines = []
+                current_start = i + 1
+                continue
             overlap_start = max(0, len(current_lines) - overlap)
             current_lines = current_lines[overlap_start:]
             current_lines.append(line)  # re-add the rolled-back line

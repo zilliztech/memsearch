@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class IndexFailure:
-    """A per-file indexing failure captured during a best-effort scan."""
+    """A file indexing or directory listing failure captured during a scan."""
 
     path: str
     error: str

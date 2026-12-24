@@ -75,15 +75,25 @@ _PARAM_MAP = {
     "collection": "milvus.collection",
     "milvus_uri": "milvus.uri",
     "milvus_token": "milvus.token",
-    "llm_provider": "compact.llm_provider",
-    "llm_model": "compact.llm_model",
-    "prompt_file": "compact.prompt_file",
-    "llm_base_url": "compact.base_url",
-    "llm_api_key": "compact.api_key",
+    "llm_provider": "llm.provider",
+    "llm_model": "llm.model",
+    "prompt_file": "prompts.compact",
+    "llm_base_url": "llm.base_url",
+    "llm_api_key": "llm.api_key",
     "max_chunk_size": "chunking.max_chunk_size",
     "overlap_lines": "chunking.overlap_lines",
     "debounce_ms": "watch.debounce_ms",
     "reranker_model": "reranker.model",
+}
+
+# Override the matching [compact] field too, before config loading resolves
+# any env: reference in a legacy value that the flag replaces.
+_LEGACY_COMPACT_FIELDS = {
+    "llm_provider": "llm_provider",
+    "llm_model": "llm_model",
+    "prompt_file": "prompt_file",
+    "llm_base_url": "base_url",
+    "llm_api_key": "api_key",
 }
 
 
@@ -99,6 +109,8 @@ def _build_cli_overrides(**kwargs) -> dict:
             continue
         section, field = dotted_key.split(".")
         result.setdefault(section, {})[field] = val
+        if param in _LEGACY_COMPACT_FIELDS:
+            result.setdefault("compact", {})[_LEGACY_COMPACT_FIELDS[param]] = val
     return result
 
 
@@ -826,13 +838,13 @@ def compact(
     )
 
     prompt_template = prompt
-    # Resolve prompt: CLI --prompt > prompts.compact > compact.prompt_file > built-in
+    # Resolve prompt: --prompt > --prompt-file > prompts.compact > compact.prompt_file > built-in
     if not prompt_template and cfg.prompts.compact:
         prompt_template = Path(cfg.prompts.compact).expanduser().read_text(encoding="utf-8")
     if not prompt_template and cfg.compact.prompt_file:
         prompt_template = Path(cfg.compact.prompt_file).read_text(encoding="utf-8")
 
-    # Resolve LLM settings: [llm] > [compact] (deprecated) > defaults
+    # Resolve LLM settings: --llm-* flags > [llm] > [compact] (deprecated) > defaults
     eff_provider = cfg.llm.provider or cfg.compact.llm_provider
     eff_model = cfg.llm.model or cfg.compact.llm_model or None
     eff_base_url = cfg.llm.base_url or cfg.compact.base_url or None
@@ -1195,7 +1207,7 @@ def config_init(project: bool) -> None:
         result["chunking"]["max_chunk_size"] = click.prompt(
             "  Max chunk size (chars)",
             default=current.chunking.max_chunk_size,
-            type=int,
+            type=click.IntRange(min=1),
         )
         result["chunking"]["overlap_lines"] = click.prompt(
             "  Overlap lines",
@@ -1271,7 +1283,7 @@ def config_init(project: bool) -> None:
     result["chunking"]["max_chunk_size"] = click.prompt(
         "  Max chunk size (chars)",
         default=current.chunking.max_chunk_size,
-        type=int,
+        type=click.IntRange(min=1),
     )
     result["chunking"]["overlap_lines"] = click.prompt(
         "  Overlap lines",

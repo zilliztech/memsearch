@@ -1,5 +1,6 @@
 """Tests for the file scanner."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -202,3 +203,22 @@ def test_scan_keeps_target_when_symlink_disappears_after_resolution(tmp_path: Pa
     results = scan_paths([links, target])
 
     assert [f.path for f in results] == [target]
+
+
+def test_scan_skips_directory_removed_during_walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    keep = tmp_path / "keep.md"
+    keep.write_text("still here", encoding="utf-8")
+    scandir = os.scandir
+
+    def remove_then_scan(path):
+        if path == gone or path == str(gone):
+            gone.rmdir()
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", remove_then_scan)
+    errors = []
+    assert [entry.path for entry in scan_paths([tmp_path], on_error=errors.append)] == [keep]
+    assert errors == []
+    assert not gone.exists()

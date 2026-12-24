@@ -91,6 +91,102 @@ def test_compact_reads_prompt_file_and_passes_template(monkeypatch, tmp_path: Pa
     assert DummyMemSearch.last_prompt_template == "Summarize carefully:\n{chunks}\n"
 
 
+def _run_compact(monkeypatch, tmp_path: Path, config: dict, args: list[str]) -> dict:
+    """Run `memsearch compact` against a global config and return the kwargs it passes on."""
+    cfg_path = tmp_path / "config.toml"
+    save_config(config, cfg_path)
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", tmp_path / "nope.toml")
+
+    captured: dict = {}
+
+    class RecordingMemSearch:
+        async def compact(self, **kwargs):
+            captured.update(kwargs)
+            return ""
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("memsearch.core.MemSearch", lambda **kwargs: RecordingMemSearch())
+    result = CliRunner().invoke(cli, ["compact", *args])
+    assert result.exit_code == 0, result.output
+    return captured
+
+
+def test_compact_llm_flags_override_llm_config(monkeypatch, tmp_path: Path):
+    config = {
+        "llm": {
+            "provider": "openai",
+            "model": "config-model",
+            "base_url": "https://config.example.com/v1",
+            "api_key": "config-key",
+        }
+    }
+    flags = {
+        "--llm-provider": "anthropic",
+        "--llm-model": "flag-model",
+        "--llm-base-url": "https://flag.example.com/v1",
+        "--llm-api-key": "flag-key",
+    }
+
+    captured = _run_compact(monkeypatch, tmp_path, config, [part for item in flags.items() for part in item])
+
+    assert captured["llm_provider"] == "anthropic"
+    assert captured["llm_model"] == "flag-model"
+    assert captured["llm_base_url"] == "https://flag.example.com/v1"
+    assert captured["llm_api_key"] == "flag-key"
+
+
+def test_compact_key_flag_overrides_missing_legacy_env_ref(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("MEMSEARCH_TEST_LEGACY_KEY", raising=False)
+    config = {"compact": {"api_key": "env:MEMSEARCH_TEST_LEGACY_KEY", "llm_model": "legacy-model"}}
+
+    captured = _run_compact(monkeypatch, tmp_path, config, ["--llm-api-key", "flag-key"])
+
+    assert captured["llm_api_key"] == "flag-key"
+    assert captured["llm_model"] == "legacy-model"
+
+
+def test_compact_url_flag_keeps_configured_key_and_model(monkeypatch, tmp_path: Path):
+    config = {"llm": {"base_url": "https://config.example.com/v1", "api_key": "config-key", "model": "config-model"}}
+
+    captured = _run_compact(monkeypatch, tmp_path, config, ["--llm-base-url", "https://flag.example.com/v1"])
+
+    assert captured["llm_base_url"] == "https://flag.example.com/v1"
+    assert captured["llm_api_key"] == "config-key"
+    assert captured["llm_model"] == "config-model"
+
+
+def test_compact_prompt_file_flag_overrides_prompts_config(monkeypatch, tmp_path: Path):
+    config_prompt = tmp_path / "config-prompt.txt"
+    config_prompt.write_text("From config:\n{chunks}\n", encoding="utf-8")
+    flag_prompt = tmp_path / "flag-prompt.txt"
+    flag_prompt.write_text("From flag:\n{chunks}\n", encoding="utf-8")
+
+    captured = _run_compact(
+        monkeypatch,
+        tmp_path,
+        {"prompts": {"compact": str(config_prompt)}},
+        ["--prompt-file", str(flag_prompt)],
+    )
+
+    assert captured["prompt_template"] == "From flag:\n{chunks}\n"
+
+
+def test_compact_flags_and_llm_config_override_deprecated_compact_config(monkeypatch, tmp_path: Path):
+    config = {
+        "llm": {"provider": "gemini"},
+        "compact": {"llm_provider": "openai", "llm_model": "legacy-model", "base_url": "https://legacy.example.com/v1"},
+    }
+
+    captured = _run_compact(monkeypatch, tmp_path, config, ["--llm-model", "flag-model"])
+
+    assert captured["llm_provider"] == "gemini"
+    assert captured["llm_model"] == "flag-model"
+    assert captured["llm_base_url"] == "https://legacy.example.com/v1"
+
+
 def test_summarize_uses_named_provider(monkeypatch, tmp_path: Path):
     cfg_path = tmp_path / "config.toml"
     save_config(

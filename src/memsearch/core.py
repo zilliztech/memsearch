@@ -14,13 +14,13 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .watcher import FileWatcher
 
-from .chunker import Chunk, chunk_markdown, clean_content_for_embedding, compute_chunk_id
+from .chunker import Chunk, chunk_markdown, clean_content_for_embedding, compute_chunk_id, validate_max_chunk_size
 from .compact import compact_chunks
 from .embeddings import EmbeddingProvider, get_provider
 from .index_report import IndexFailure, IndexReport, format_error
 from .io import read_utf8_text_replace
 from .scanner import ScannedFile, scan_paths, should_index_path
-from .store import MilvusStore
+from .store import HEADING_MAX_BYTES, MilvusStore
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +73,8 @@ class MemSearch:
     description:
         Best-effort collection metadata written during creation. Some backends
         may not return it; indexing and search do not depend on it.
+    max_chunk_size:
+        Maximum number of characters per chunk. Must be a positive integer.
     ignore_files:
         Ignore filenames to discover within each directory index root, such
         as ``[".gitignore"]``. Empty by default for backward compatibility.
@@ -100,6 +102,7 @@ class MemSearch:
         exclude: list[str] | None = None,
         reranker_model: str = "",
     ) -> None:
+        validate_max_chunk_size(max_chunk_size)
         self._paths = [str(p) for p in (paths or [])]
         self._max_chunk_size = max_chunk_size
         self._overlap_lines = overlap_lines
@@ -138,10 +141,12 @@ class MemSearch:
     async def index_with_report(self, *, force: bool = False) -> IndexReport:
         """Scan paths and index all markdown files with structured status."""
         self._store._ensure_collection_for_write()
+        scan_errors: list[OSError] = []
         files = scan_paths(
             self._paths,
             ignore_files=self._ignore_files,
             exclude=self._exclude,
+            on_error=scan_errors.append,
         )
         total = 0
         failed_files: list[IndexFailure] = []
@@ -155,10 +160,8 @@ class MemSearch:
                 failed_files.append(IndexFailure(path=str(f.path), error=format_error(exc)))
                 logger.exception("Failed to index %s, skipping", f.path)
 
-        # Clean up deleted files only inside directory roots from this run.
-        # Explicit file paths are partial updates and must not prune unrelated
-        # sources from the collection.
-        cleanup_roots = _cleanup_roots_for_paths(self._paths)
+        # A partial listing cannot distinguish deleted files from unreadable ones.
+        cleanup_roots = [] if scan_errors else _cleanup_roots_for_paths(self._paths)
         if cleanup_roots:
             indexed_sources = self._store.indexed_sources()
             for source in indexed_sources:
@@ -166,11 +169,16 @@ class MemSearch:
                     self._store.delete_by_source(source)
                     logger.info("Removed stale chunks for deleted file: %s", source)
 
+        # Directory errors affect scan health, not the number of files processed.
+        indexed_files = len(files) - len(failed_files)
+        if scan_errors:
+            logger.warning("Incomplete directory scan, skipping stale source cleanup")
+            failed_files.extend(IndexFailure(path=str(e.filename or ""), error=format_error(e)) for e in scan_errors)
         if failed_files:
             logger.warning(
-                "Indexed %d chunks from %d files (%d files failed)",
+                "Indexed %d chunks from %d files (failed paths: %d)",
                 total,
-                len(files) - len(failed_files),
+                indexed_files,
                 len(failed_files),
             )
         else:
@@ -178,7 +186,7 @@ class MemSearch:
         return IndexReport(
             indexed_chunks=total,
             total_files=len(files),
-            indexed_files=len(files) - len(failed_files),
+            indexed_files=indexed_files,
             failed_files=tuple(failed_files),
         )
 
@@ -525,7 +533,8 @@ def _records_for_chunks(chunks: list[Chunk], embeddings: list[list[float]], mode
                 "embedding": embedding,
                 "content": chunk.content,
                 "source": chunk.source,
-                "heading": chunk.heading,
+                # The full heading line stays in content; an oversized value would reject the whole batch.
+                "heading": chunk.heading.encode()[:HEADING_MAX_BYTES].decode(errors="ignore"),
                 "heading_level": chunk.heading_level,
                 "start_line": chunk.start_line,
                 "end_line": chunk.end_line,

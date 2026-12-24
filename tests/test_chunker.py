@@ -2,6 +2,7 @@
 
 import pytest
 
+from memsearch import MemSearch
 from memsearch.chunker import chunk_markdown, clean_content_for_embedding
 
 
@@ -85,6 +86,18 @@ def test_large_section_splits_long_line_after_forced_line_boundary() -> None:
     assert len(chunks) > 1
     assert all(len(chunk.content) <= max_size for chunk in chunks)
     assert any("tail" in chunk.content for chunk in chunks)
+
+
+@pytest.mark.parametrize("overlap", [0, 1, 2, 5])
+def test_oversized_line_is_not_replayed_as_overlap(overlap):
+    long_line = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    md = f"short\n{long_line}\ntail"
+    chunks = chunk_markdown(md, max_chunk_size=16, overlap_lines=overlap)
+
+    assert chunks[0].content == "short"
+    assert chunks[-1].content == "tail"
+    assert "".join(chunk.content for chunk in chunks[1:-1]) == long_line
+    assert all((chunk.start_line, chunk.end_line) == (2, 2) for chunk in chunks[1:-1])
 
 
 def test_source_and_lines():
@@ -314,3 +327,23 @@ def test_heading_inside_multiline_comment_keeps_section_intact():
 def test_unclosed_comment_does_not_hide_later_headings():
     chunks = chunk_markdown("## Plan\nStart\n<!-- unfinished\n## Next\nNext body")
     assert [chunk.heading for chunk in chunks] == ["Plan", "Next"]
+
+
+@pytest.mark.parametrize("size", [0, -1])
+def test_invalid_chunk_size_rejected_before_splitting(size):
+    with pytest.raises(ValueError, match="max_chunk_size"):
+        chunk_markdown("", max_chunk_size=size)
+
+
+@pytest.mark.parametrize("size", [0, -1, True, 1.5])
+def test_memsearch_rejects_invalid_chunk_size_before_provider_setup(monkeypatch, size):
+    def unexpected_provider(*args, **kwargs):
+        pytest.fail("Invalid chunk sizes must be rejected before loading an embedding provider")
+
+    monkeypatch.setattr("memsearch.core.get_provider", unexpected_provider)
+    with pytest.raises(ValueError, match="max_chunk_size"):
+        MemSearch(max_chunk_size=size)
+
+
+def test_minimum_chunk_size():
+    assert [chunk.content for chunk in chunk_markdown("ab", max_chunk_size=1)] == ["a", "b"]
