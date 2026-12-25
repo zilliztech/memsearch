@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 
-import { detectDshCmd, summarizeTurn, apply, resolveSummarizeMode, renderTurn, captureExists, writeCapture, memsearchDirFor, listSkillCandidates, resolveSkillInstallTarget, sanitizeSurrogates } from '../index.js'
+import { detectDshCmd, summarizeTurn, apply, resolveSummarizeMode, renderTurn, captureExists, writeCapture, memsearchDirFor, listSkillCandidates, resolveSkillInstallTarget, sanitizeSurrogates, registerSkillReviewRoutes, backupMemoryFile } from '../index.js'
 
 async function withInjectionFixture(searchResults, assertion, oldCore = false, searchError = '', configs = {}, scenario = {}) {
   const root = fs.mkdtempSync(`${os.tmpdir()}/memsearch-inject-`)
@@ -1115,6 +1116,27 @@ test('apply: registers a session/disposed maintenance listener', () => {
   assert.ok(typeof listeners['session/disposed'] === 'function', 'session/disposed listener registered')
 })
 
+test('apply: skill-review retry timer is released through a fiber effect', () => {
+  // The retry interval arms while the web server service is still absent; a
+  // disposed plugin fiber must clear it instead of retrying in the
+  // background (HMR re-composition would otherwise leave the old fiber
+  // retrying and logging forever).
+  const effects = []
+  const ctx = {
+    logger: { warn: () => {}, debug: () => {} },
+    skills: { register: () => {}, registerProvider: () => {} },
+    on: () => {},
+    get: () => undefined, // webServer never appears — the retry interval arms
+    effect: (callback, label) => {
+      effects.push({ label, disposer: callback() })
+    },
+  }
+  apply(ctx, {})
+  const cleanup = effects.find((e) => e.label === 'memsearch: skill-review registration retry timer')
+  assert.ok(cleanup, 'the retry timer registered a fiber-effect cleanup')
+  assert.doesNotThrow(() => cleanup.disposer(), 'the cleanup disposer is safe to call')
+})
+
 test('runMaintenance: is exported and tolerant of a missing project dir', async () => {
   // runMaintenance is fire-and-forget: it must not throw for a project whose
   // .memsearch dir does not exist (the runner checks due-state internally).
@@ -1385,7 +1407,7 @@ test('registerSkillReviewRoutes: GET rejects non-GET, POST review injects into a
     registerSkillReviewRoutes(ctx, webServer, 'memsearch')
     const getRoute = routes['/memsearch-dsh/skill-candidates']
     const res = { writeHead: (s) => { res.status = s }, end: (b) => { res.body = JSON.parse(b) } }
-    getRoute.handler({ method: 'POST', url: '/x' }, res)
+    await getRoute.handler({ method: 'POST', url: '/x' }, res)
     assert.equal(res.status, 405) // method check precedes any async project resolution
 
     const postRoute = routes['/memsearch-dsh/skill-review']
@@ -1393,6 +1415,9 @@ test('registerSkillReviewRoutes: GET rejects non-GET, POST review injects into a
     const req = Object.assign(new EventEmitter(), { method: 'POST' })
     const pr = { writeHead: (s) => { pr.status = s }, end: (b) => { pr.body = JSON.parse(b) } }
     const done = postRoute.handler(req, pr)
+    // The auth gate resolves in microtasks before the handler reads the body;
+    // wait for the readers to attach, then stream the request.
+    await new Promise((resolve) => setImmediate(resolve))
     req.emit('data', JSON.stringify({ sessionId: 'sess-1', name: 'alpha', action: 'review' }))
     req.emit('end')
     await done
@@ -1426,6 +1451,7 @@ test('registerSkillReviewRoutes: POST review with unknown session returns 404', 
     const req = Object.assign(new EventEmitter(), { method: 'POST' })
     const pr = { writeHead: (s) => { pr.status = s }, end: (b) => { pr.body = JSON.parse(b) } }
     const done = postRoute.handler(req, pr)
+    await new Promise((resolve) => setImmediate(resolve))
     req.emit('data', JSON.stringify({ sessionId: 'ghost', name: 'alpha', action: 'review' }))
     req.emit('end')
     await done
@@ -1463,6 +1489,7 @@ test('registerSkillReviewRoutes: POST open-memsearch opens existing dir, 404 for
     const req1 = Object.assign(new EventEmitter(), { method: 'POST' })
     const res1 = { writeHead: (s) => { res1.status = s }, end: (b) => { res1.body = JSON.parse(b) } }
     const done1 = route.handler(req1, res1)
+    await new Promise((resolve) => setImmediate(resolve))
     req1.emit('data', JSON.stringify({ sessionId: 'sess-1', scope: 'memsearch' }))
     req1.emit('end')
     await done1
@@ -1474,6 +1501,7 @@ test('registerSkillReviewRoutes: POST open-memsearch opens existing dir, 404 for
     const req2 = Object.assign(new EventEmitter(), { method: 'POST' })
     const res2 = { writeHead: (s) => { res2.status = s }, end: (b) => { res2.body = JSON.parse(b) } }
     const done2 = route.handler(req2, res2)
+    await new Promise((resolve) => setImmediate(resolve))
     req2.emit('data', JSON.stringify({ sessionId: 'sess-1', scope: 'candidates' }))
     req2.emit('end')
     await done2
@@ -1579,4 +1607,353 @@ test('registerSkillReviewRoutes: read-file serves text, rejects binary/traversal
     if (prev === undefined) delete process.env.MEMSEARCH_DIR
     else process.env.MEMSEARCH_DIR = prev
   }
+})
+
+// --- Memory journal routes (#966): browse / search / edit / backups / restore ---
+
+function memoryRouteCtx() {
+  return {
+    get: () => ({ requestRejection: () => undefined }),
+    agents: { get: () => undefined },
+    logger: { warn: () => {} },
+  }
+}
+
+function memoryRoutes(ctx, hooks) {
+  const routes = {}
+  const webServer = { register: (r) => { routes[r.path] = r } }
+  registerSkillReviewRoutes(ctx, webServer, 'memsearch', hooks)
+  return routes
+}
+
+const mkSink = () => {
+  const sink = {}
+  sink.writeHead = (s) => { sink.status = s }
+  sink.end = (b) => { sink.body = JSON.parse(b) }
+  return sink
+}
+
+const withMemoryDir = async (run) => {
+  const tmp = fs.mkdtempSync(os.tmpdir() + '/msr-mem-')
+  const prev = process.env.MEMSEARCH_DIR
+  process.env.MEMSEARCH_DIR = tmp
+  try {
+    await run(tmp)
+  } finally {
+    if (prev === undefined) delete process.env.MEMSEARCH_DIR
+    else process.env.MEMSEARCH_DIR = prev
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+const journalFixture = `# 2026-01-02
+
+## Session 10:00
+
+### 10:05
+<!-- session:s1 turn:1 db:db1 -->
+- first entry about milvus
+
+### 10:06
+<!-- session:s1 turn:2 db:db2 -->
+- second entry
+`
+
+test('registerSkillReviewRoutes: memories lists journals; file= returns entry detail', async () => {
+  await withMemoryDir(async (tmp) => {
+    fs.mkdirSync(`${tmp}/memory`, { recursive: true })
+    fs.writeFileSync(`${tmp}/memory/2026-01-02.md`, journalFixture)
+    fs.writeFileSync(`${tmp}/memory/notes.txt`, 'ignored')
+    const routes = memoryRoutes(memoryRouteCtx())
+
+    const list = mkSink()
+    await routes['/memsearch-dsh/memories'].handler({ method: 'GET', url: '/memsearch-dsh/memories?sessionId=s' }, list)
+    assert.equal(list.status, 200)
+    assert.deepEqual(list.body.files.map((f) => f.name), ['2026-01-02.md'])
+    assert.equal(list.body.totalEntries, 2)
+
+    const detail = mkSink()
+    await routes['/memsearch-dsh/memories'].handler(
+      { method: 'GET', url: '/memsearch-dsh/memories?sessionId=s&file=2026-01-02.md' }, detail)
+    assert.equal(detail.status, 200)
+    assert.equal(detail.body.entries.length, 2)
+    assert.equal(detail.body.entries[0].id, '2026-01-02.md#0')
+    assert.equal(detail.body.entries[0].session, 's1')
+    assert.equal(detail.body.entries[1].turn, 2)
+
+    const bad = mkSink()
+    await routes['/memsearch-dsh/memories'].handler(
+      { method: 'GET', url: '/memsearch-dsh/memories?sessionId=s&file=..%2Fescape.md' }, bad)
+    assert.equal(bad.status, 400)
+
+    const missing = mkSink()
+    await routes['/memsearch-dsh/memories'].handler(
+      { method: 'GET', url: '/memsearch-dsh/memories?sessionId=s&file=1999-01-01.md' }, missing)
+    assert.equal(missing.status, 404)
+  })
+})
+
+test('registerSkillReviewRoutes: memory-search matches entries; q is required', async () => {
+  await withMemoryDir(async (tmp) => {
+    fs.mkdirSync(`${tmp}/memory`, { recursive: true })
+    fs.writeFileSync(`${tmp}/memory/2026-01-02.md`, journalFixture)
+    const routes = memoryRoutes(memoryRouteCtx())
+
+    const hits = mkSink()
+    await routes['/memsearch-dsh/memory-search'].handler(
+      { method: 'GET', url: '/memsearch-dsh/memory-search?sessionId=s&q=milvus' }, hits)
+    assert.equal(hits.status, 200)
+    assert.equal(hits.body.results.length, 1)
+    assert.equal(hits.body.results[0].file, '2026-01-02.md')
+    assert.equal(hits.body.results[0].time, '10:05')
+    assert.equal(hits.body.results[0].turn, 1)
+    assert.ok(hits.body.results[0].snippet.includes('milvus'))
+
+    const noq = mkSink()
+    await routes['/memsearch-dsh/memory-search'].handler(
+      { method: 'GET', url: '/memsearch-dsh/memory-search?sessionId=s' }, noq)
+    assert.equal(noq.status, 400)
+  })
+})
+
+test('registerSkillReviewRoutes: memory-save writes, backs up, and re-indexes', async () => {
+  await withMemoryDir(async (tmp) => {
+    fs.mkdirSync(`${tmp}/memory`, { recursive: true })
+    fs.writeFileSync(`${tmp}/memory/2026-01-02.md`, journalFixture)
+    const indexed = []
+    const routes = memoryRoutes(memoryRouteCtx(), { indexProject: (p) => indexed.push(p) })
+    const { EventEmitter } = await import('node:events')
+
+    const save = (body) => {
+      const req = Object.assign(new EventEmitter(), { method: 'POST' })
+      const res = mkSink()
+      const done = routes['/memsearch-dsh/memory-save'].handler(req, res)
+      return new Promise((resolve) => setImmediate(() => {
+        req.emit('data', JSON.stringify(body))
+        req.emit('end')
+        done.then(resolve)
+      })).then(() => res)
+    }
+
+    const ok = await save({ sessionId: 's', file: '2026-01-02.md', content: '# replaced' })
+    assert.equal(ok.status, 200)
+    assert.equal(ok.body.ok, true)
+    assert.equal(fs.readFileSync(`${tmp}/memory/2026-01-02.md`, 'utf-8'), '# replaced')
+    const backups = fs.readdirSync(`${tmp}/memory-backups`)
+    assert.equal(backups.length, 1)
+    assert.ok(backups[0].startsWith('2026-01-02.md.'), 'backup named after the journal')
+    assert.equal(fs.readFileSync(`${tmp}/memory-backups/${backups[0]}`, 'utf-8'), journalFixture)
+    assert.deepEqual(indexed, [process.cwd()], 're-index fired for the project')
+
+    const badName = await save({ sessionId: 's', file: '../evil.md', content: 'x' })
+    assert.equal(badName.status, 400)
+    const badBody = await save({ sessionId: 's', file: '2026-01-02.md', content: 42 })
+    assert.equal(badBody.status, 400)
+  })
+})
+
+test('registerSkillReviewRoutes: same-second mutations keep one backup per change', async () => {
+  await withMemoryDir(async (tmp) => {
+    fs.mkdirSync(`${tmp}/memory`, { recursive: true })
+    const journal = `${tmp}/memory/2026-01-02.md`
+    fs.writeFileSync(journal, 'first body')
+    const first = backupMemoryFile(tmp, '2026-01-02.md')
+    fs.writeFileSync(journal, 'second body')
+    const second = backupMemoryFile(tmp, '2026-01-02.md')
+    assert.notEqual(first, second, 'same-second backups do not share a name')
+    assert.equal(fs.readFileSync(first, 'utf-8'), 'first body')
+    assert.equal(fs.readFileSync(second, 'utf-8'), 'second body')
+
+    // Both backups parse in the listing (the millisecond suffix stays
+    // compatible with the backup name format) with identical savedAt.
+    const routes = memoryRoutes(memoryRouteCtx())
+    const list = mkSink()
+    await routes['/memsearch-dsh/memory-backups'].handler(
+      { method: 'GET', url: '/memsearch-dsh/memory-backups?sessionId=s' }, list)
+    assert.equal(list.status, 200)
+    assert.equal(list.body.backups.length, 2)
+    assert.ok(list.body.backups.every((b) => b.savedAt === list.body.backups[0].savedAt),
+      'both backups carry the same second')
+
+    // Restore accepts the suffixed backup name.
+    fs.writeFileSync(journal, 'current body')
+    const req = Object.assign(new (await import('node:events')).EventEmitter(), { method: 'POST' })
+    const res = mkSink()
+    const done = routes['/memsearch-dsh/memory-restore'].handler(req, res)
+    await new Promise((resolve) => setImmediate(() => {
+      req.emit('data', JSON.stringify({ sessionId: 's', backup: path.basename(second) }))
+      req.emit('end')
+      done.then(resolve)
+    }))
+    assert.equal(res.status, 200)
+    assert.equal(fs.readFileSync(journal, 'utf-8'), 'second body')
+  })
+})
+
+test('registerSkillReviewRoutes: backup names stay unique even under millisecond collisions', async () => {
+  await withMemoryDir(async (tmp) => {
+    fs.mkdirSync(`${tmp}/memory`, { recursive: true })
+    const journal = `${tmp}/memory/2026-01-02.md`
+    fs.writeFileSync(journal, 'body')
+    // Occupy the plain name and every millisecond variant of the current
+    // second, so the next backup can only land on the counter suffix —
+    // deterministically exercising the deepest collision branch.
+    const backupsDir = `${tmp}/memory-backups`
+    fs.mkdirSync(backupsDir, { recursive: true })
+    const now = new Date()
+    const pad2 = (n) => String(n).padStart(2, '0')
+    const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
+    fs.writeFileSync(path.join(backupsDir, `2026-01-02.md.${stamp}.bak`), 'plain')
+    for (let ms = 0; ms < 1000; ms++) {
+      fs.writeFileSync(path.join(backupsDir, `2026-01-02.md.${stamp}-${String(ms).padStart(3, '0')}.bak`), 'taken')
+    }
+    const first = backupMemoryFile(tmp, '2026-01-02.md')
+    const second = backupMemoryFile(tmp, '2026-01-02.md')
+    assert.match(path.basename(first), /-001\.bak$/, 'counter suffix disambiguates')
+    assert.match(path.basename(second), /-002\.bak$/, 'each call gets its own counter')
+    assert.equal(fs.readFileSync(first, 'utf-8'), 'body')
+    assert.equal(fs.readFileSync(second, 'utf-8'), 'body')
+  })
+})
+
+test('registerSkillReviewRoutes: memory-delete-entry splices one block and backs up', async () => {
+  await withMemoryDir(async (tmp) => {
+    fs.mkdirSync(`${tmp}/memory`, { recursive: true })
+    fs.writeFileSync(`${tmp}/memory/2026-01-02.md`, journalFixture)
+    const indexed = []
+    const routes = memoryRoutes(memoryRouteCtx(), { indexProject: (p) => indexed.push(p) })
+    const { EventEmitter } = await import('node:events')
+
+    const del = (body) => {
+      const req = Object.assign(new EventEmitter(), { method: 'POST' })
+      const res = mkSink()
+      const done = routes['/memsearch-dsh/memory-delete-entry'].handler(req, res)
+      return new Promise((resolve) => setImmediate(() => {
+        req.emit('data', JSON.stringify(body))
+        req.emit('end')
+        done.then(resolve)
+      })).then(() => res)
+    }
+
+    const ok = await del({ sessionId: 's', file: '2026-01-02.md', id: '2026-01-02.md#0' })
+    assert.equal(ok.status, 200)
+    const remaining = fs.readFileSync(`${tmp}/memory/2026-01-02.md`, 'utf-8')
+    assert.ok(!remaining.includes('10:05'), 'first entry removed')
+    assert.ok(remaining.includes('10:06'), 'second entry kept')
+    assert.ok(fs.readdirSync(`${tmp}/memory-backups`).length === 1)
+    assert.equal(indexed.length, 1)
+
+    const outOfRange = await del({ sessionId: 's', file: '2026-01-02.md', id: '2026-01-02.md#7' })
+    assert.equal(outOfRange.status, 404)
+    const mismatch = await del({ sessionId: 's', file: '2026-01-02.md', id: 'other.md#0' })
+    assert.equal(mismatch.status, 400)
+  })
+})
+
+test('registerSkillReviewRoutes: memory-delete-file removes and backs up; 404 when missing', async () => {
+  await withMemoryDir(async (tmp) => {
+    fs.mkdirSync(`${tmp}/memory`, { recursive: true })
+    fs.writeFileSync(`${tmp}/memory/2026-01-02.md`, journalFixture)
+    const indexed = []
+    const routes = memoryRoutes(memoryRouteCtx(), { indexProject: (p) => indexed.push(p) })
+    const { EventEmitter } = await import('node:events')
+
+    const del = (body) => {
+      const req = Object.assign(new EventEmitter(), { method: 'POST' })
+      const res = mkSink()
+      const done = routes['/memsearch-dsh/memory-delete-file'].handler(req, res)
+      return new Promise((resolve) => setImmediate(() => {
+        req.emit('data', JSON.stringify(body))
+        req.emit('end')
+        done.then(resolve)
+      })).then(() => res)
+    }
+
+    const ok = await del({ sessionId: 's', file: '2026-01-02.md' })
+    assert.equal(ok.status, 200)
+    assert.ok(!fs.existsSync(`${tmp}/memory/2026-01-02.md`))
+    const backups = fs.readdirSync(`${tmp}/memory-backups`)
+    assert.equal(backups.length, 1)
+    assert.equal(fs.readFileSync(`${tmp}/memory-backups/${backups[0]}`, 'utf-8'), journalFixture)
+    assert.equal(indexed.length, 1)
+
+    const gone = await del({ sessionId: 's', file: '2026-01-02.md' })
+    assert.equal(gone.status, 404)
+  })
+})
+
+test('registerSkillReviewRoutes: memory-backups lists newest first; restore writes content back', async () => {
+  await withMemoryDir(async (tmp) => {
+    fs.mkdirSync(`${tmp}/memory`, { recursive: true })
+    fs.writeFileSync(`${tmp}/memory/2026-01-02.md`, 'current body')
+    fs.mkdirSync(`${tmp}/memory-backups`, { recursive: true })
+    fs.writeFileSync(`${tmp}/memory-backups/2026-01-02.md.20260101-000000.bak`, 'older body')
+    fs.writeFileSync(`${tmp}/memory-backups/2026-01-02.md.20260102-000000.bak`, 'newer body')
+    fs.writeFileSync(`${tmp}/memory-backups/unrelated.txt`, 'ignored')
+    const indexed = []
+    const routes = memoryRoutes(memoryRouteCtx(), { indexProject: (p) => indexed.push(p) })
+    const { EventEmitter } = await import('node:events')
+
+    const list = mkSink()
+    await routes['/memsearch-dsh/memory-backups'].handler(
+      { method: 'GET', url: '/memsearch-dsh/memory-backups?sessionId=s' }, list)
+    assert.equal(list.status, 200)
+    assert.deepEqual(list.body.backups.map((b) => b.savedAt), ['2026-01-02 00:00:00', '2026-01-01 00:00:00'])
+    assert.equal(list.body.backups[0].file, '2026-01-02.md')
+
+    const post = (route, body) => {
+      const req = Object.assign(new EventEmitter(), { method: 'POST' })
+      const res = mkSink()
+      const done = routes[route].handler(req, res)
+      return new Promise((resolve) => setImmediate(() => {
+        req.emit('data', JSON.stringify(body))
+        req.emit('end')
+        done.then(resolve)
+      })).then(() => res)
+    }
+
+    const ok = await post('/memsearch-dsh/memory-restore', { sessionId: 's', backup: '2026-01-02.md.20260101-000000.bak' })
+    assert.equal(ok.status, 200)
+    assert.equal(fs.readFileSync(`${tmp}/memory/2026-01-02.md`, 'utf-8'), 'older body')
+    assert.ok(ok.body.backup, 'the replaced current content got its own safety backup')
+    assert.equal(indexed.length, 1)
+
+    const bad = await post('/memsearch-dsh/memory-restore', { sessionId: 's', backup: '../escape.bak' })
+    assert.equal(bad.status, 400)
+    const missing = await post('/memsearch-dsh/memory-restore', { sessionId: 's', backup: '2026-01-02.md.19990101-000000.bak' })
+    assert.equal(missing.status, 404)
+  })
+})
+
+test('registerSkillReviewRoutes: duplicate-route failure rolls back earlier registrations for a clean retry', async () => {
+  const registered = []
+  const removed = []
+  const webServer = {
+    register: (route) => {
+      if (route.path === '/memsearch-dsh/memory-search') {
+        throw new Error('webserver: duplicate exact route "/memsearch-dsh/memory-search"')
+      }
+      registered.push(route.path)
+      return () => { removed.push(route.path) }
+    },
+  }
+  const effects = []
+  const ctx = {
+    ...memoryRouteCtx(),
+    effect: (callback) => {
+      const disposer = callback()
+      if (typeof disposer === 'function') effects.push(disposer)
+    },
+  }
+  assert.throws(
+    () => registerSkillReviewRoutes(ctx, webServer, 'memsearch'),
+    /duplicate exact route/,
+  )
+  assert.deepEqual(removed.sort(), [...registered].sort(), 'all earlier routes rolled back')
+  // The fiber's effect list may run the same disposers again on disposal.
+  for (const disposer of effects) disposer()
+  assert.equal(removed.length, registered.length, 'double dispose is a no-op')
+  // A retry after the rollback starts from a clean slate.
+  const retry = memoryRoutes(memoryRouteCtx())
+  assert.equal(Object.keys(retry).length, 12)
 })

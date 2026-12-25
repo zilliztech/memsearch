@@ -141,7 +141,38 @@ window.__ModuleLoader__.load({
       '.msr-md blockquote{border-left:3px solid var(--msr-border);margin:6px 0;padding:2px 12px;color:var(--msr-text-2);}' +
       '.msr-md table{border-collapse:collapse;margin:8px 0;font-size:12px;}' +
       '.msr-md th,.msr-md td{border:1px solid var(--msr-border);padding:4px 10px;}' +
-      '.msr-md th{background:var(--msr-bg-2);font-weight:600;}'
+      '.msr-md th{background:var(--msr-bg-2);font-weight:600;}' +
+      '.msr-tabs{display:flex;align-items:center;gap:2px;padding:0 10px;border-bottom:1px solid var(--msr-border);}' +
+      '.msr-tab{border:none;background:none;color:var(--msr-text-2);font-size:12px;font-weight:600;cursor:pointer;' +
+        'padding:8px 10px;font-family:inherit;border-bottom:2px solid transparent;white-space:nowrap;}' +
+      '.msr-tab.on{color:var(--msr-brand);border-bottom-color:var(--msr-brand);}' +
+      '.msr-search{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--msr-border);}' +
+      '.msr-input{flex:1;min-width:120px;border:1px solid var(--msr-border);background:var(--msr-bg-2);color:var(--msr-text);' +
+        'border-radius:6px;padding:4px 8px;font-size:12px;font-family:inherit;}' +
+      '.msr-input:focus{outline:none;border-color:var(--msr-brand);}' +
+      '.msr-hits{max-height:180px;overflow:auto;border-bottom:1px solid var(--msr-border);}' +
+      '.msr-hit{padding:6px 12px;font-size:12px;border-bottom:1px dashed var(--msr-border);}' +
+      '.msr-hit-meta{color:var(--msr-text-2);font-size:11px;margin-bottom:2px;}' +
+      '.msr-hit-meta code{background:var(--msr-bg-2);border:1px solid var(--msr-border);border-radius:4px;padding:0 4px;font-size:10px;}' +
+      '.msr-preview-col{flex:1.4;min-width:260px;display:flex;flex-direction:column;min-height:0;}' +
+      '.msr-preview-actions{display:flex;gap:6px;padding:6px 10px;border-bottom:1px solid var(--msr-border);align-items:center;}' +
+      '.msr-entries-wrap{border-bottom:1px solid var(--msr-border);display:flex;flex-direction:column;min-height:0;}' +
+      '.msr-entries-head{display:flex;align-items:center;gap:6px;padding:6px 10px;font-size:12px;color:var(--msr-text-2);cursor:pointer;user-select:none;}' +
+      '.msr-entries-head:hover{background:var(--msr-bg-2);}' +
+      '.msr-entries{max-height:200px;overflow:auto;}' +
+      '.msr-entry{display:flex;align-items:flex-start;gap:8px;padding:5px 12px;font-size:12px;border-top:1px dashed var(--msr-border);}' +
+      '.msr-entry-main{flex:1;min-width:0;color:var(--msr-text-2);}' +
+      '.msr-entry-main code{background:var(--msr-bg-2);border:1px solid var(--msr-border);border-radius:4px;padding:0 4px;font-size:10px;}' +
+      '.msr-editor{display:flex;flex-direction:column;min-height:0;flex:1;}' +
+      '.msr-editor textarea{width:100%;box-sizing:border-box;flex:1;min-height:220px;background:var(--msr-bg-2);color:var(--msr-text);' +
+        'border:none;padding:10px 12px;font-size:12px;line-height:1.55;resize:vertical;' +
+        'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}' +
+      '.msr-editor textarea:focus{outline:none;}' +
+      '.msr-editor-actions{display:flex;gap:6px;padding:7px 10px;border-top:1px solid var(--msr-border);}' +
+      '.msr-backups{border-bottom:1px solid var(--msr-border);}' +
+      '.msr-backup{display:flex;align-items:center;gap:8px;padding:5px 12px;font-size:11px;color:var(--msr-text-2);border-top:1px dashed var(--msr-border);}' +
+      '.msr-backup code{background:var(--msr-bg-2);border:1px solid var(--msr-border);border-radius:4px;padding:0 4px;font-size:10px;color:var(--msr-text);}' +
+      '.msr-capsule-dot.mem{background:var(--msr-brand);}'
 
     /** Insert the panel stylesheet once per page. */
     function ensureCss() {
@@ -316,13 +347,33 @@ window.__ModuleLoader__.load({
       return out
     }
 
+    /** POST JSON and resolve { ok, data } (mirror of the GET error shape). */
+    function postJson(url, body) {
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }).then(function (res) {
+        return res.json().then(function (data) { return { ok: res.ok, data: data } })
+      })
+    }
+
+    /** Memory journal file name written by capture (`YYYY-MM-DD.md`). */
+    function isJournalFile(rel) {
+      return /^\d{4}-\d{2}-\d{2}\.md$/.test(rel || '')
+    }
+
     /**
-     * Read-only .memsearch file browser + preview. Two panes: a lazily-loaded
+     * .memsearch file browser + preview. Two panes: a lazily-loaded
      * directory tree on the left, a rendered markdown/text preview on the
-     * right. No write capability anywhere.
+     * right. Journal files (`YYYY-MM-DD.md` under `memory/`) can be edited
+     * (auto-backup + re-index on save), deleted, and inspected entry by
+     * entry; every other file stays read-only.
      */
     function MemsearchBrowser(props) {
       var sessionId = props.sessionId
+      var onToast = props.onToast || function () {}
+      var onChanged = props.onChanged || function () {}
       var open = useState(false)
       var setOpen = open[1]
       // listings: rel -> { path, rel, dirs, files } — one cached listing per
@@ -337,6 +388,18 @@ window.__ModuleLoader__.load({
       var setPreview = preview[1]
       var loading = useState(false)
       var setLoading = loading[1]
+      var editing = useState(false)
+      var setEditing = editing[1]
+      var draft = useState('')
+      var setDraft = draft[1]
+      var busy = useState(false)
+      var setBusy = busy[1]
+      var confirm = useState(null) // { type: 'file' } | { type: 'entry', id }
+      var setConfirm = confirm[1]
+      var entries = useState(null) // journal entries for the selected file
+      var setEntries = entries[1]
+      var showEntries = useState(false)
+      var setShowEntries = showEntries[1]
 
       // File types the read-only preview can render; everything else is shown
       // greyed out and cannot be opened.
@@ -383,13 +446,21 @@ window.__ModuleLoader__.load({
       // Monotonic request id: a slow response for an older click must never
       // overwrite the preview of a newer click (race guard).
       var reqSeq = useRef(0)
-      var openFile = function (rel, name, ext) {
+      // Monotonic request id for the entries strip (same race guard): a slow
+      // response for an older open must never overwrite a newer file's or a
+      // post-save reload's entries.
+      var entrySeq = useRef(0)
+      // Drop the entries cache AND invalidate any in-flight entries request:
+      // every response is admitted only while its seq equals entrySeq.current,
+      // so bumping the counter here makes a stale response that arrives after
+      // an invalidation (file switch, entering edit mode, successful save,
+      // file delete) fall through instead of backfilling the cleared cache.
+      var clearEntries = function () {
+        entrySeq.current += 1
+        setEntries(null)
+      }
+      var fetchPreview = function (rel) {
         var seq = ++reqSeq.current
-        setSel({ rel: rel, name: name, ext: ext })
-        if (PREVIEW_EXTS.indexOf(ext) < 0) {
-          if (seq === reqSeq.current) setPreview({ err: 'File type .' + ext + ' is not supported for preview (read-only .md/.json/.txt/.toml and similar text).' })
-          return
-        }
         setPreview({ text: null })
         fetch('/memsearch-dsh/read-file?sessionId=' + encodeURIComponent(sessionId) + '&path=' + encodeURIComponent(rel))
           .then(function (res) { return res.json().then(function (d) { return { ok: res.ok, d: d } }) })
@@ -402,6 +473,95 @@ window.__ModuleLoader__.load({
             if (seq !== reqSeq.current) return
             setPreview({ text: null, err: String(err.message || err) })
           })
+      }
+      var openFile = function (rel, name, ext) {
+        var seq = ++reqSeq.current
+        setSel({ rel: rel, name: name, ext: ext })
+        setEditing(false)
+        setDraft('')
+        setConfirm(null)
+        clearEntries()
+        setShowEntries(false)
+        if (PREVIEW_EXTS.indexOf(ext) < 0) {
+          if (seq === reqSeq.current) setPreview({ err: 'File type .' + ext + ' is not supported for preview (read-only .md/.json/.txt/.toml and similar text).' })
+          return
+        }
+        fetchPreview(rel)
+      }
+      var loadEntries = function (file) {
+        if (!isJournalFile(file)) { clearEntries(); return }
+        var seq = ++entrySeq.current
+        fetch('/memsearch-dsh/memories?sessionId=' + encodeURIComponent(sessionId) + '&file=' + encodeURIComponent(file))
+          .then(function (res) { return res.json() })
+          .then(function (data) {
+            if (seq !== entrySeq.current) return // stale response — a newer load won
+            setEntries(Array.isArray(data.entries) ? data.entries : [])
+          })
+          .catch(function () {
+            if (seq !== entrySeq.current) return
+            setEntries([])
+          })
+      }
+      var toggleEntries = function () {
+        var next = !showEntries[0]
+        setShowEntries(next)
+        if (next && entries[0] === null && sel[0]) loadEntries(sel[0].rel)
+      }
+      var fail = function (err, fallback) {
+        onToast({ kind: 'err', text: String(err && err.message ? err.message : err) || fallback })
+      }
+      var saveEdit = function () {
+        if (!sel[0] || !isJournalFile(sel[0].rel)) return
+        setBusy(true)
+        postJson('/memsearch-dsh/memory-save', { sessionId: sessionId, file: sel[0].rel, content: draft[0] })
+          .then(function (r) {
+            if (!r.ok || !r.data.ok) throw new Error(r.data.error || 'save failed')
+            setEditing(false)
+            var backupName = r.data.backup ? r.data.backup.split(/[\\/]/).pop() : null
+            onToast({ kind: 'ok', text: 'Saved ' + sel[0].rel + (backupName ? ' — previous version backed up to ' + backupName : '') })
+            onChanged()
+            fetchPreview(sel[0].rel)
+            // Drop the entries cache and invalidate in-flight loads: the
+            // journal just changed on disk, so a pre-edit response arriving
+            // after the save must not backfill pre-edit (or already deleted)
+            // entries, and the next expansion must refetch.
+            clearEntries()
+            if (showEntries[0]) loadEntries(sel[0].rel)
+          })
+          .catch(function (err) { fail(err, 'save failed') })
+          .finally(function () { setBusy(false); setConfirm(null) })
+      }
+      var deleteEntry = function (id) {
+        if (!sel[0] || !isJournalFile(sel[0].rel)) return
+        setBusy(true)
+        postJson('/memsearch-dsh/memory-delete-entry', { sessionId: sessionId, file: sel[0].rel, id: id })
+          .then(function (r) {
+            if (!r.ok || !r.data.ok) throw new Error(r.data.error || 'delete failed')
+            onToast({ kind: 'ok', text: 'Deleted entry ' + id + (r.data.backup ? ' — backup saved' : '') })
+            onChanged()
+            loadEntries(sel[0].rel)
+            fetchPreview(sel[0].rel)
+          })
+          .catch(function (err) { fail(err, 'delete failed') })
+          .finally(function () { setBusy(false); setConfirm(null) })
+      }
+      var deleteFile = function () {
+        if (!sel[0] || !isJournalFile(sel[0].rel)) return
+        var rel = sel[0].rel
+        setBusy(true)
+        postJson('/memsearch-dsh/memory-delete-file', { sessionId: sessionId, file: rel })
+          .then(function (r) {
+            if (!r.ok || !r.data.ok) throw new Error(r.data.error || 'delete failed')
+            onToast({ kind: 'ok', text: 'Deleted ' + rel + (r.data.backup ? ' — backup saved as ' + r.data.backup.split(/[\\/]/).pop() : '') })
+            onChanged()
+            setSel(null)
+            setPreview(null)
+            clearEntries()
+            setShowEntries(false)
+            loadDir('')
+          })
+          .catch(function (err) { fail(err, 'delete failed') })
+          .finally(function () { setBusy(false); setConfirm(null) })
       }
 
       var h = React.createElement
@@ -445,8 +605,64 @@ window.__ModuleLoader__.load({
           children)
       }
 
+      var selFile = sel[0] && isJournalFile(sel[0].rel) ? sel[0].rel : null
+
+      var actionBar = selFile
+        ? h('div', { className: 'msr-preview-actions' },
+            editing[0]
+              ? h('span', { style: { color: 'var(--msr-text-2)', fontSize: 11 } }, 'Editing ' + selFile + ' — saving backs up the previous version first')
+              : [
+                  h('button', { className: 'msr-btn', key: 'edit', onClick: function () { setDraft(preview[0] && preview[0].text !== null ? preview[0].text : ''); setShowEntries(false); clearEntries(); setEditing(true) } }, 'Edit'),
+                  h('button', {
+                    className: 'msr-btn ghost danger', key: 'del',
+                    onClick: function () { if (confirm[0] && confirm[0].type === 'file') { deleteFile() } else { setConfirm({ type: 'file' }) } },
+                  }, confirm[0] && confirm[0].type === 'file' ? 'Confirm delete' : 'Delete file'),
+                  confirm[0] && confirm[0].type === 'file'
+                    ? h('button', { className: 'msr-btn ghost', key: 'cancel', onClick: function () { setConfirm(null) } }, 'Cancel')
+                    : null,
+                ])
+        : null
+
+      var entriesStrip = selFile
+        ? h('div', { className: 'msr-entries-wrap' },
+            h('div', { className: 'msr-entries-head', onClick: toggleEntries },
+              h('span', null, showEntries[0] ? '▾' : '▸'),
+              h('span', null, 'Entries' + (entries[0] ? ' (' + entries[0].length + ')' : '')),
+              h('span', { className: 'msr-spacer' })),
+            showEntries[0]
+              ? (entries[0] === null
+                  ? h('div', { className: 'msr-note' }, 'Loading entries…')
+                  : entries[0].length === 0
+                    ? h('div', { className: 'msr-note' }, 'No entries in this journal yet.')
+                    : h('div', { className: 'msr-entries' }, entries[0].map(function (entry) {
+                        var confirming = confirm[0] && confirm[0].type === 'entry' && confirm[0].id === entry.id
+                        return h('div', { className: 'msr-entry', key: entry.id },
+                          h('div', { className: 'msr-entry-main' },
+                            h('div', null,
+                              h('code', null, entry.time),
+                              entry.session ? ' · session ' + entry.session + ' turn ' + entry.turn : null),
+                            entry.preview ? h('div', { style: { marginTop: 2 } }, entry.preview) : null),
+                          h('button', {
+                            className: 'msr-btn ghost danger',
+                            disabled: busy[0],
+                            onClick: function () { if (confirming) { deleteEntry(entry.id) } else { setConfirm({ type: 'entry', id: entry.id }) } },
+                          }, confirming ? 'Confirm' : 'Delete'))
+                      })))
+              : null)
+        : null
+
       var previewPane
-      if (preview[0] && preview[0].err) {
+      if (editing[0]) {
+        previewPane = h('div', { className: 'msr-editor' },
+          h('textarea', {
+            value: draft[0],
+            onChange: function (e) { setDraft(e.target.value) },
+            spellCheck: false,
+          }),
+          h('div', { className: 'msr-editor-actions' },
+            h('button', { className: 'msr-btn primary', disabled: busy[0], onClick: saveEdit }, busy[0] ? 'Saving…' : 'Save'),
+            h('button', { className: 'msr-btn ghost', disabled: busy[0], onClick: function () { setEditing(false); setDraft('') } }, 'Cancel')))
+      } else if (preview[0] && preview[0].err) {
         previewPane = h('div', { className: 'msr-preview empty' }, '⚠ ' + preview[0].err)
       } else if (preview[0] && preview[0].text !== null) {
         var ext = preview[0].ext
@@ -456,6 +672,11 @@ window.__ModuleLoader__.load({
       } else {
         previewPane = h('div', { className: 'msr-preview empty' }, 'Select a file to preview its contents (read-only).')
       }
+
+      var previewCol = h('div', { className: 'msr-preview-col' },
+        actionBar,
+        entriesStrip,
+        previewPane)
 
       var rootListing = listings[0]['/']
       return h('div', { className: 'msr-fs' },
@@ -469,7 +690,7 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'msr-fs-body' },
               h('div', { className: 'msr-fs-tree' },
                 h('div', { key: 'root' }, renderDir('', '.memsearch/', 0))),
-              previewPane)
+              previewCol)
           : null)
     }
 
@@ -488,6 +709,18 @@ window.__ModuleLoader__.load({
       var setToast = toast[1]
       var busy = useState(null)
       var setBusy = busy[1]
+      var tab = useState('memory') // 'memory' | 'candidates'
+      var setTab = tab[1]
+      var memories = useState(null) // { files, totalEntries } — null = loading
+      var setMemories = memories[1]
+      var query = useState('')
+      var setQuery = query[1]
+      var hits = useState(null) // null = not searched / cleared
+      var setHits = hits[1]
+      var backupsOpen = useState(false)
+      var setBackupsOpen = backupsOpen[1]
+      var backups = useState(null)
+      var setBackups = backups[1]
 
       var load = useCallback(function () {
         fetch('/memsearch-dsh/skill-candidates?sessionId=' + encodeURIComponent(sessionId))
@@ -498,7 +731,27 @@ window.__ModuleLoader__.load({
           .catch(function () { setCandidates([]) })
       }, [sessionId])
 
+      var loadMemories = useCallback(function () {
+        fetch('/memsearch-dsh/memories?sessionId=' + encodeURIComponent(sessionId))
+          .then(function (res) { return res.json() })
+          .then(function (data) {
+            setMemories({
+              files: Array.isArray(data.files) ? data.files : [],
+              totalEntries: typeof data.totalEntries === 'number' ? data.totalEntries : 0,
+            })
+          })
+          .catch(function () { setMemories({ files: [], totalEntries: 0 }) })
+      }, [sessionId])
+
+      var loadBackups = useCallback(function () {
+        fetch('/memsearch-dsh/memory-backups?sessionId=' + encodeURIComponent(sessionId))
+          .then(function (res) { return res.json() })
+          .then(function (data) { setBackups(Array.isArray(data.backups) ? data.backups : []) })
+          .catch(function () { setBackups([]) })
+      }, [sessionId])
+
       useEffect(function () { load() }, [load])
+      useEffect(function () { loadMemories() }, [loadMemories])
 
       useEffect(function () {
         if (toast[0] === null) return
@@ -547,6 +800,33 @@ window.__ModuleLoader__.load({
           .finally(function () { setBusy(null) })
       }
 
+      var search = function () {
+        var q = (query[0] || '').trim()
+        if (!q) return
+        setHits(null) // searching
+        fetch('/memsearch-dsh/memory-search?sessionId=' + encodeURIComponent(sessionId) + '&q=' + encodeURIComponent(q))
+          .then(function (res) { return res.json() })
+          .then(function (data) {
+            setHits({ query: q, results: Array.isArray(data.results) ? data.results : [], truncated: !!data.truncated })
+          })
+          .catch(function () { setHits({ query: q, results: [], truncated: false, error: true }) })
+      }
+
+      var restore = function (name) {
+        setBusy('__restore__')
+        postJson('/memsearch-dsh/memory-restore', { sessionId: sessionId, backup: name })
+          .then(function (r) {
+            if (!r.ok || !r.data.ok) throw new Error(r.data.error || 'restore failed')
+            setToast({ kind: 'ok', text: 'Restored ' + r.data.file + ' from ' + name + (r.data.backup ? ' — the previous version was backed up' : '') })
+            loadMemories()
+            loadBackups()
+          })
+          .catch(function (err) {
+            setToast({ kind: 'err', text: String(err && err.message ? err.message : err) })
+          })
+          .finally(function () { setBusy(null) })
+      }
+
       var h = React.createElement
       var visible = (candidates[0] || []).filter(function (c) { return !dismissed[0][c.name] })
       var pending = visible.filter(function (c) { return c.status === 'candidate' })
@@ -558,27 +838,36 @@ window.__ModuleLoader__.load({
         setOpen(true)
       }
 
+      var totalEntries = memories[0] ? memories[0].totalEntries : null
       var capsule = h(
-        'button', { className: 'msr-capsule', onClick: expand, title: 'MemSearch skill candidates — click to review' },
+        'button', { className: 'msr-capsule', onClick: expand, title: 'MemSearch — memory entries and skill candidates' },
         h('span', { className: 'msr-badge', style: { background: 'transparent', padding: 0 } }, '🧠 MemSearch'),
-        h('span', { className: 'msr-capsule-dot ' + (pending.length > 0 ? '' : 'zero') }, String(pending.length)),
+        h('span', { className: 'msr-capsule-dot mem ' + (totalEntries > 0 ? '' : 'zero') }, totalEntries === null ? '…' : String(totalEntries)),
+        pending.length > 0 ? h('span', { className: 'msr-capsule-dot' }, String(pending.length)) : null,
         h('span', { className: 'msr-capsule-chev' }, '▾')
       )
 
       var bar = h(
         'div', { className: 'msr-bar' },
         h('span', { className: 'msr-badge' }, 'MemSearch'),
-        loading
-          ? h('span', null, 'Loading skill candidates…')
-          : h('span', null,
-              h('span', { className: 'msr-count' }, String(pending.length)),
-              ' skill candidate' + (pending.length === 1 ? '' : 's') + ' awaiting review',
-              h('span', { style: { color: 'var(--msr-text-2)', fontSize: 12 } },
-                ' (installed ' + installed + ' · total ' + visible.length + ')')),
+        tab[0] === 'memory'
+          ? h('span', null,
+              memories[0] === null
+                ? 'Loading memory…'
+                : h('span', null,
+                    h('span', { className: 'msr-count' }, String(totalEntries)),
+                    ' memory entries across ' + memories[0].files.length + ' journal file' + (memories[0].files.length === 1 ? '' : 's')))
+          : (loading
+              ? h('span', null, 'Loading skill candidates…')
+              : h('span', null,
+                  h('span', { className: 'msr-count' }, String(pending.length)),
+                  ' skill candidate' + (pending.length === 1 ? '' : 's') + ' awaiting review',
+                  h('span', { style: { color: 'var(--msr-text-2)', fontSize: 12 } },
+                    ' (installed ' + installed + ' · total ' + visible.length + ')'))),
         h('span', { className: 'msr-spacer' }),
         h('button', { className: 'msr-btn', onClick: function () { setOpen(!open[0]) } },
-          open[0] ? 'Collapse' : 'Review'),
-        h('button', { className: 'msr-btn ghost', onClick: function () { setDismissed({}); load() } }, 'Refresh'),
+          open[0] ? 'Collapse' : 'Expand'),
+        h('button', { className: 'msr-btn ghost', onClick: function () { setDismissed({}); load(); loadMemories() } }, 'Refresh'),
         h('button', { className: 'msr-btn ghost', onClick: function () { setCollapsed(true) } }, 'Hide')
       )
 
@@ -631,21 +920,106 @@ window.__ModuleLoader__.load({
         )
       })
 
+      var searchRow = h('div', { className: 'msr-search' },
+        h('input', {
+          className: 'msr-input',
+          placeholder: 'Search memory journals…',
+          value: query[0],
+          onChange: function (e) { setQuery(e.target.value) },
+          onKeyDown: function (e) { if (e.key === 'Enter') search() },
+        }),
+        h('button', { className: 'msr-btn', disabled: hits[0] === null && query[0].trim() !== '', onClick: search }, 'Search'),
+        hits[0]
+          ? h('button', { className: 'msr-btn ghost', onClick: function () { setHits(null); setQuery('') } }, 'Clear')
+          : null)
+
+      var hitsList
+      if (!hits[0]) {
+        hitsList = null
+      } else if (hits[0].error) {
+        hitsList = h('div', { className: 'msr-note' }, '⚠ Search failed — try again.')
+      } else if (hits[0].results.length === 0) {
+        hitsList = h('div', { className: 'msr-note' }, 'No matches for "' + hits[0].query + '".')
+      } else {
+        hitsList = h('div', { className: 'msr-hits' },
+          hits[0].results.map(function (hit, i) {
+            return h('div', { className: 'msr-hit', key: i },
+              h('div', { className: 'msr-hit-meta' },
+                h('code', null, hit.file),
+                ' · ', hit.time,
+                hit.session ? h('span', null, ' · session ' + hit.session + ' turn ' + hit.turn) : null),
+              h('div', null, hit.snippet))
+          }),
+          hits[0].truncated
+            ? h('div', { className: 'msr-note' }, 'Showing the first ' + hits[0].results.length + ' matches — narrow the query to see more.')
+            : null)
+      }
+
+      var backupsStrip = h('div', { className: 'msr-backups' },
+        h('div', {
+          className: 'msr-fs-head',
+          onClick: function () {
+            var next = !backupsOpen[0]
+            setBackupsOpen(next)
+            if (next && backups[0] === null) loadBackups()
+          },
+        },
+          h('span', null, backupsOpen[0] ? '▾' : '▸'),
+          h('span', null, '🗄'),
+          h('span', { className: 'msr-panel-title' }, 'Backups & restore'),
+          h('span', { className: 'msr-spacer' }),
+          h('span', null, backups[0] ? backups[0].length + ' backup' + (backups[0].length === 1 ? '' : 's') : '')),
+        backupsOpen[0]
+          ? (backups[0] === null
+              ? h('div', { className: 'msr-note' }, 'Loading backups…')
+              : backups[0].length === 0
+                ? h('div', { className: 'msr-note' }, 'No backups yet — every save, delete and restore creates one under .memsearch/memory-backups/.')
+                : h('div', null, backups[0].map(function (b) {
+                    return h('div', { className: 'msr-backup', key: b.name },
+                      h('code', null, b.file),
+                      h('span', null, b.savedAt + ' · ' + b.size + ' B'),
+                      h('span', { className: 'msr-spacer' }),
+                      h('button', {
+                        className: 'msr-btn',
+                        disabled: busy[0] === '__restore__',
+                        title: 'Restoring replaces the current file (it is backed up first)',
+                        onClick: function () { restore(b.name) },
+                      }, busy[0] === '__restore__' ? 'Restoring…' : 'Restore'))
+                  })))
+          : null)
+
       var panel = open[0]
         ? h(
             'div', { className: 'msr-panel' },
-            h('div', { className: 'msr-panel-head' },
-              h('span', { className: 'msr-panel-title' }, 'Skill candidates'),
+            h('div', { className: 'msr-tabs' },
+              h('button', { className: 'msr-tab' + (tab[0] === 'memory' ? ' on' : ''), onClick: function () { setTab('memory') } }, 'Memory'),
+              h('button', { className: 'msr-tab' + (tab[0] === 'candidates' ? ' on' : ''), onClick: function () { setTab('candidates') } }, 'Skill candidates'),
               h('span', { className: 'msr-spacer' }),
-              h('span', { style: { color: 'var(--msr-text-2)' } }, 'Review opens in the conversation · Install runs in the background')),
-            visible.length === 0
-              ? h('div', { className: 'msr-item', style: { color: 'var(--msr-text-2)' } },
-                  loading ? 'Loading…' : 'No skill candidates.')
-              : h('div', { className: 'msr-list' }, items),
-            h(MemsearchBrowser, { sessionId: sessionId }),
-            h('div', { className: 'msr-note' },
-              'Installation is a manual step (memsearch skills install) and is never automatic. Target directory follows plugins.dsh.memory_to_skill.paths, defaulting to ~/.agents/skills.')
-          )
+              h('span', { style: { color: 'var(--msr-text-2)', paddingRight: 4 } },
+                tab[0] === 'memory'
+                  ? 'Edits and deletes back up automatically'
+                  : 'Review opens in the conversation · Install runs in the background')),
+            tab[0] === 'memory'
+              ? h('div', null,
+                  searchRow,
+                  hitsList,
+                  backupsStrip,
+                  h(MemsearchBrowser, {
+                    sessionId: sessionId,
+                    onToast: setToast,
+                    onChanged: function () {
+                      loadMemories()
+                      if (backupsOpen[0]) loadBackups()
+                    },
+                  }))
+              : h('div', null,
+                  visible.length === 0
+                    ? h('div', { className: 'msr-item', style: { color: 'var(--msr-text-2)' } },
+                        loading ? 'Loading…' : 'No skill candidates.')
+                    : h('div', { className: 'msr-list' }, items),
+                  h('div', { className: 'msr-note' },
+                    'Installation is a manual step (memsearch skills install) and is never automatic. Target directory follows plugins.dsh.memory_to_skill.paths, defaulting to ~/.agents/skills.')),
+            )
         : null
 
       return h(
