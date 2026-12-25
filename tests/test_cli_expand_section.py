@@ -400,3 +400,54 @@ def test_preamble_skips_commented_heading_and_stops_before_first_session(
     for chunk in preamble:
         assert _extract_section(lines, chunk.start_line, chunk.heading_level) == (intro, 1, 7)
         assert cli_module._chunk_anchor_context(lines, chunk.start_line - 1) == intro
+
+
+def test_extract_section_skips_hash_lines_in_fenced_code() -> None:
+    lines = [
+        "## Deploy",
+        "Build:",
+        "```bash",
+        "# Compile",
+        "make build",
+        "```",
+        "Then restart.",
+        "## Next",
+        "Next body",
+    ]
+    expected = ("\n".join(lines[:7]), 1, 7)
+    assert _extract_section(lines, 1, 2) == expected
+    assert _extract_section(lines, 5, 2) == expected
+    assert cli_module._chunk_anchor_context(lines, 4) == expected[0]
+
+
+@pytest.mark.parametrize("context", [0, 2, 4, 50])
+def test_expand_lines_reads_fences_from_the_whole_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, context: int
+) -> None:
+    """The --lines window can start or end inside a code block, so it cannot tell opening and closing fences apart."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", tmp_path / "no-global.toml")
+
+    text = (
+        "### 10:01\n<!-- session:S turn:t1 transcript:/tmp/s.jsonl -->\n```bash\n# Compile\nmake build\n```\n"
+        "### 10:05\nNo transcript for this one.\n"
+        "```bash\n# Test\nmake test\n```\n"
+        "### 10:09\n<!-- session:S turn:t3 transcript:/tmp/s.jsonl -->\nDone.\n"
+    )
+    journal = tmp_path / "memory.md"
+    journal.write_text(text, encoding="utf-8")
+    chunks = chunk_markdown(text, str(journal))
+    assert [c.heading for c in chunks] == ["10:01", "10:05", "10:09"]
+    records = _records_for_chunks(chunks, [[1.0, float(i)] for i in range(len(chunks))], "fixed")
+    uri = str(tmp_path / "index.db")
+    store = store_module.MilvusStore(uri=uri, dimension=2)
+    try:
+        store.upsert(records)
+    finally:
+        store.close()
+
+    for record, turn in zip(records, ["t1", None, "t3"], strict=True):
+        args = ["expand", record["chunk_hash"], "--milvus-uri", uri, "--lines", str(context), "-j"]
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output).get("anchor", {}).get("turn") == turn

@@ -552,7 +552,9 @@ def expand(
             expanded = "\n".join(window)
             expanded_start = ctx_start + 1
             expanded_end = ctx_end
-            anchor_text = _chunk_anchor_context(window, start_line - expanded_start)
+            # The window can start or end inside a code block, so find headings in the whole file.
+            heading_lines = _heading_lines(all_lines)[ctx_start:ctx_end]
+            anchor_text = _chunk_anchor_context(window, start_line - expanded_start, heading_lines)
         else:
             # Show full section under the same heading
             expanded, expanded_start, expanded_end = _extract_section(
@@ -605,12 +607,13 @@ def expand(
             store.close()
 
 
-def _chunk_anchor_context(window: list[str], offset: int) -> str:
+def _chunk_anchor_context(window: list[str], offset: int, heading_lines: list[str] | None = None) -> str:
     """Keep neighboring turns visible in --lines without borrowing their transcript anchors."""
     if not 0 <= offset < len(window):
         return ""
     # The chunker starts a new section at every heading, regardless of depth.
-    heading_lines = _heading_lines(window)
+    if heading_lines is None:
+        heading_lines = _heading_lines(window)
     start = offset
     while start > 0 and not _HEADING_RE.match(heading_lines[start]):
         start -= 1

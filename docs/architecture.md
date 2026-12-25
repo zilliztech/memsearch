@@ -92,7 +92,7 @@ memsearch splits markdown files into semantic chunks using a heading-based strat
 
 ### Heading-Based Chunking
 
-The chunker treats markdown headings (`#` through `######`) as natural chunk boundaries. Each heading and the content below it (up to the next heading of equal or higher level) becomes one chunk. Content before the first heading (the "preamble") is treated as its own chunk.
+The chunker treats markdown headings (`#` through `######`) as natural chunk boundaries. Each heading and the content below it (up to the next heading of equal or higher level) becomes one chunk. Content before the first heading (the "preamble") is treated as its own chunk. Lines that start with `#` inside fenced code blocks and HTML comments are not headings.
 
 ```
 # Project Notes                    <-- preamble chunk starts here
