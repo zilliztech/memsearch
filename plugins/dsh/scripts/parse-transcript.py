@@ -36,6 +36,9 @@ import sys
 from pathlib import Path
 
 TEXT_BLOCK_TYPES = {"text"}
+# Typed by the user, or sent by DSH to continue a persistent goal. Keep in sync
+# with TASK_SOURCE_KINDS in index.js.
+TASK_SOURCE_KINDS = {"user", "goal"}
 
 
 def _read_bytes(path: Path) -> bytes:
@@ -150,7 +153,7 @@ def _build_turns(session_id: str, events: list[dict]) -> list[dict]:
             continue
         if event_type == "user/message":
             source = data.get("source") or {}
-            if source.get("kind") != "user":
+            if source.get("kind") not in TASK_SOURCE_KINDS:
                 continue  # skip plugin injections (e.g. time-context, memsearch)
             current["items"].append(("[User]", _text_of(data)))
         elif event_type == "assistant/message":

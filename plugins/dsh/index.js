@@ -767,9 +767,16 @@ function sessionLogPath(ctx, session) {
 }
 
 /**
+ * Sources of a `user/message` that state the turn's task: typed by the user, or
+ * sent by DSH to continue a persistent goal the user set. Everything else is
+ * injected context. Keep in sync with TASK_SOURCE_KINDS in parse-transcript.py.
+ */
+const TASK_SOURCE_KINDS = new Set(['user', 'goal'])
+
+/**
  * Render one completed turn as `[User]`/`[Assistant]` text for the summarizer
  * (and as the raw body when summarization is disabled). Returns null when the
- * turn carries no genuine user message.
+ * turn carries no user or goal message.
  */
 function renderTurn(session, turnEndEvent) {
   const turn = turnEndEvent?.data?.turn
@@ -832,7 +839,7 @@ function renderTurn(session, turnEndEvent) {
   let hasUser = false
   for (const event of turnEvents) {
     if (event?.type === 'user/message') {
-      if (event.data?.source?.kind !== 'user') continue
+      if (!TASK_SOURCE_KINDS.has(event.data?.source?.kind)) continue
       const text = textFromContent(event.data?.content)
       if (!text) continue
       lines.push('', `[User]: ${text}`)
