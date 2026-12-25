@@ -8,6 +8,13 @@ from dataclasses import dataclass, field
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$", re.MULTILINE)
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+# Complete comments and fenced code blocks, whichever opens first. A fence closes
+# at a line with only the same marker, at least as long as the opening one.
+_NO_HEADING_RE = re.compile(
+    r"<!--.*?-->"
+    r"|^ {0,3}(?:(`{3,})[^`\n]*|(~{3,})(?!~)[^\n]*)\n(?:[^\n]*\n)*? {0,3}(?:\1`*|\2~*)[ \t\r]*$",
+    re.DOTALL | re.MULTILINE,
+)
 
 # Minimum meaningful text length after stripping metadata noise.
 # Chunks with less useful text than this are dropped during chunking.
@@ -15,10 +22,13 @@ _MIN_MEANINGFUL_LEN = 2
 
 
 def _heading_lines(lines: list[str]) -> list[str]:
-    """Mask heading markers inside complete comments without changing line numbers."""
-    if not any("<!--" in line for line in lines):
+    """Mask heading markers inside comments and fenced code without changing line numbers.
+
+    An unclosed comment or fence masks nothing, so it cannot hide the rest of the file.
+    """
+    if not any("<!--" in line or "```" in line or "~~~" in line for line in lines):
         return lines
-    masked = _HTML_COMMENT_RE.sub(lambda m: m[0].replace("\n#", "\n "), "\n".join(lines))
+    masked = _NO_HEADING_RE.sub(lambda m: m[0].replace("\n#", "\n "), "\n".join(lines))
     return masked.split("\n")
 
 
