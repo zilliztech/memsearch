@@ -329,6 +329,47 @@ def test_unclosed_comment_does_not_hide_later_headings():
     assert [chunk.heading for chunk in chunks] == ["Plan", "Next"]
 
 
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("```bash", "```"),
+        ("~~~", "~~~"),
+        ("````md", "````"),
+        ("```", "`````"),
+        ("   ```bash", "  ```  "),
+        ("~~~ a`b", "~~~"),
+    ],
+    ids=["backticks", "tildes", "long", "longer-closing", "indented", "backtick-in-tilde-info"],
+)
+def test_hash_line_in_fenced_code_keeps_section_intact(opening, closing):
+    md = f"## Deploy\nBuild:\n{opening}\n# Compile\nmake build\n{closing}\nThen restart.\n## Next\nNext body"
+    chunks = chunk_markdown(md)
+    assert [(c.heading, c.start_line, c.end_line) for c in chunks] == [("Deploy", 1, 7), ("Next", 8, 9)]
+    assert chunks[0].content == md.split("\n## Next")[0]
+
+
+def test_shorter_or_other_fence_does_not_close_code_block():
+    md = "## Docs\n````md\n```bash\n# one\n```\n~~~\n# two\n````\n## Next\nNext body"
+    assert [c.heading for c in chunk_markdown(md)] == ["Docs", "Next"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["```bash\nmake build", "```inline``` code", "    ```\n    indented code", "```bash\nmake\n```bash"],
+    ids=["unclosed", "inline-code", "four-spaces", "closing-with-info"],
+)
+def test_incomplete_fence_does_not_hide_later_headings(text):
+    chunks = chunk_markdown(f"## Deploy\n{text}\n## Next\nNext body")
+    assert [c.heading for c in chunks] == ["Deploy", "Next"]
+
+
+def test_fence_and_comment_markers_inside_each_other_are_plain_text():
+    commented_fence = "## A\n<!--\n```\n-->\nbody\n## B\nbody\n```\n# code\n```"
+    assert [c.heading for c in chunk_markdown(commented_fence)] == ["A", "B"]
+    fenced_comment = "## A\n```html\n<!--\n```\n## B\nbody\n-->\n## C\nbody"
+    assert [c.heading for c in chunk_markdown(fenced_comment)] == ["A", "B", "C"]
+
+
 @pytest.mark.parametrize("size", [0, -1])
 def test_invalid_chunk_size_rejected_before_splitting(size):
     with pytest.raises(ValueError, match="max_chunk_size"):
