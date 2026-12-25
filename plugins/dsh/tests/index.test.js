@@ -861,6 +861,26 @@ test('renderTurn: returns null when no user message', () => {
   assert.equal(renderTurn(session, { data: { turn: 1 } }), null)
 })
 
+test('renderTurn: captures goal continuation turns without injected context', () => {
+  const message = (kind, text) => ({
+    type: 'user/message',
+    data: { source: { kind }, content: [{ type: 'text', text }] },
+  })
+  const session = {
+    events: [
+      { type: 'turn/start', data: { turn: 2 } },
+      message('plugin:memsearch', 'injected memory hint'),
+      message('goal', '<goal_round>port the parser</goal_round>'),
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'parser ported' }] } } },
+      { type: 'turn/end', data: { turn: 2 } },
+    ],
+  }
+  const render = renderTurn(session, { data: { turn: 2 } })
+  assert.match(render, /\[User\]: <goal_round>port the parser<\/goal_round>/)
+  assert.match(render, /\[Assistant\]: parser ported/)
+  assert.doesNotMatch(render, /injected memory hint/)
+})
+
 test('renderTurn: snapshot and legacy event projections produce identical capture text', () => {
   const events = [
     { seq: 20, type: 'turn/start', data: { turn: 6 } },
