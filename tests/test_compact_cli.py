@@ -258,3 +258,40 @@ def test_summarize_rejects_native_provider(monkeypatch, tmp_path: Path):
 
     assert result.exit_code == 2
     assert "native summarization" in result.output
+
+
+def test_summarize_uses_configured_fallback(monkeypatch, tmp_path: Path):
+    """End to end through config: a tier serves the summary, and a total failure exits cleanly."""
+    cfg_path = tmp_path / "config.toml"
+    save_config(
+        {
+            "llm": {"providers": {"main": {"type": "openai", "model": "primary", "api_key": "sk-primary-secret"}}},
+            "plugins": {"codex": {"summarize": {"provider": "main"}}},
+            "summarize": {"fallback": [{"type": "gemini", "model": "backup"}]},
+        },
+        cfg_path,
+    )
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", tmp_path / "nope.toml")
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+
+    async def fail(prompt, model, **kwargs):
+        raise ConnectionError(f"refused for {kwargs.get('api_key')}")
+
+    async def answer(prompt, model, **kwargs):
+        return f"- summarized by {model}"
+
+    monkeypatch.setattr("memsearch.compact._compact_openai", fail)
+    monkeypatch.setattr("memsearch.compact._compact_gemini", answer)
+    runner = CliRunner()
+
+    result = runner.invoke(cli, ["summarize", "--plugin", "codex"], input="[User]: hello")
+    assert result.exit_code == 0
+    assert result.stdout.strip() == "- summarized by backup"
+
+    monkeypatch.setattr("memsearch.compact._compact_gemini", fail)
+    result = runner.invoke(cli, ["summarize", "--plugin", "codex"], input="[User]: hello")
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "Error: Summarize failed: openai/primary: ConnectionError; gemini/backup: ConnectionError" in result.stderr
+    assert "sk-primary-secret" not in result.output + result.stderr

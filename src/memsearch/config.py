@@ -41,6 +41,8 @@ _INT_FIELDS = {
     "min_interval_ms",
     "max_input_chars",
     "timeout_seconds",
+    "tier_timeout_seconds",
+    "attempt_timeout_seconds",
 }
 _BOOL_FIELDS = {"enabled", "context_injection"}
 _LIST_FIELDS = {"paths", "ignore_files", "exclude"}
@@ -134,6 +136,9 @@ class LLMConfig:
     providers: dict[str, LLMProviderConfig] = field(default_factory=dict)
 
 
+LLM_PROVIDER_TYPES = ("openai", "openai-compatible", "anthropic", "gemini")
+
+
 @dataclass
 class LLMProviderConfig:
     """Named LLM provider settings for plugin summarization routing."""
@@ -156,6 +161,41 @@ class PromptsConfig:
     project_review: str = ""  # custom prompt file for project maintenance
     user_profile: str = ""  # custom prompt file for user profile maintenance
     memory_to_skill: str = ""  # custom prompt file for skill distillation
+
+
+@dataclass
+class SummarizeConfig:
+    """Fallback providers for ``memsearch summarize``.
+
+    Tried in order after the plugin's own provider fails. The time limits only
+    apply when ``fallback`` is set.
+    """
+
+    fallback: list[LLMProviderConfig] = field(default_factory=list)
+    timeout_seconds: int = 45  # whole chain, including the plugin's own provider
+    tier_timeout_seconds: int = 15  # one provider, including retries made by its SDK
+    attempt_timeout_seconds: int = 10  # one request
+
+    def __post_init__(self) -> None:
+        for name in ("timeout_seconds", "tier_timeout_seconds", "attempt_timeout_seconds"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ConfigParseError(f"summarize.{name} must be a positive integer")
+        if not isinstance(self.fallback, list) or not all(
+            isinstance(t, (dict, LLMProviderConfig)) for t in self.fallback
+        ):
+            raise ConfigParseError("summarize.fallback must be [[summarize.fallback]] tables in the config file")
+        valid = {f.name for f in fields(LLMProviderConfig)}
+        self.fallback = [
+            LLMProviderConfig(**{k: v for k, v in t.items() if k in valid}) if isinstance(t, dict) else t
+            for t in self.fallback
+        ]
+        # Report a bad tier now. Otherwise it only shows up when the fallback is needed.
+        for index, tier in enumerate(self.fallback, 1):
+            if tier.type not in LLM_PROVIDER_TYPES:
+                raise ConfigParseError(
+                    f"summarize.fallback #{index} has type {tier.type!r}. Available: {', '.join(LLM_PROVIDER_TYPES)}"
+                )
 
 
 @dataclass
@@ -305,6 +345,7 @@ class MemSearchConfig:
     reranker: RerankerConfig = field(default_factory=RerankerConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
     prompts: PromptsConfig = field(default_factory=PromptsConfig)
+    summarize: SummarizeConfig = field(default_factory=SummarizeConfig)
     plugins: PluginsConfig = field(default_factory=PluginsConfig)
 
 
@@ -319,6 +360,7 @@ _SECTION_CLASSES: dict[str, type] = {
     "reranker": RerankerConfig,
     "llm": LLMConfig,
     "prompts": PromptsConfig,
+    "summarize": SummarizeConfig,
     "plugins": PluginsConfig,
 }
 
@@ -733,6 +775,8 @@ def set_config_value(key: str, value: Any, *, project: bool = False) -> None:
         value = int(value)
     if key == "chunking.max_chunk_size":
         validate_max_chunk_size(value)
+    if parts[0] == "summarize":
+        SummarizeConfig(**{field_name: value})  # validates the value
     if field_name in _BOOL_FIELDS and isinstance(value, str):
         normalized = value.strip().lower()
         if normalized in {"1", "true", "yes", "on"}:
