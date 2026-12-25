@@ -217,6 +217,51 @@ memsearch config set llm.model gpt-6-luna
 memsearch config set llm.providers.openai.model gpt-6-luna
 ```
 
+### Fallback Providers
+
+By default a rate limit, outage, or timeout at the summarize provider loses that
+turn's summary. To try other providers before giving up, list them in
+`~/.memsearch/config.toml`:
+
+```toml
+[[summarize.fallback]]
+type = "gemini"
+model = "gemini-2.5-flash-lite"
+
+[[summarize.fallback]]
+type = "openai-compatible"
+base_url = "https://api.groq.com/openai/v1"
+model = "openai/gpt-oss-120b"
+api_key = "env:GROQ_API_KEY"
+```
+
+Each entry takes the same `type`, `model`, `base_url`, and `api_key` as
+`[llm.providers.<name>]`. The list applies to every plugin that summarizes through
+`memsearch summarize` with a named provider: Claude Code, WorkBuddy, Codex, OpenCode,
+OpenClaw, and Pi. It does not apply to native summarizers, DSH, or Antigravity.
+
+- memsearch moves to the next entry after HTTP 408, 409, 425, 429, or 5xx, a timeout,
+  a connection error, or an empty answer. Any other error, such as a rejected key,
+  stops the chain.
+- An entry whose key is not set is skipped. Without `api_key`, that means
+  `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GOOGLE_API_KEY` / `GEMINI_API_KEY`.
+- Like other provider settings, the list is only read from the global config.
+
+With at least one entry, these limits also apply to the plugin's own provider:
+
+```toml
+[summarize]
+timeout_seconds = 45          # the plugin's provider plus all fallbacks
+tier_timeout_seconds = 15     # one provider, including retries made by its SDK
+attempt_timeout_seconds = 10  # one request
+```
+
+Plugins also limit the whole command. The defaults fit all of them except OpenCode,
+which stops it after 30 seconds. To leave time for more than one fallback there, run
+`memsearch config set plugins.opencode.summarize.timeout_seconds 50`.
+
+### Disable Capture
+
 You can disable automatic capture for a platform globally while keeping the
 plugin installed:
 

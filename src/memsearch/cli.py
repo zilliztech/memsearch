@@ -895,7 +895,7 @@ def compact(
 @click.option("--agent-name", default="", help="Agent display name for the summarize prompt.")
 def summarize(plugin: str, agent_name: str) -> None:
     """Summarize stdin using a configured memsearch-managed LLM provider."""
-    from .compact import summarize_text
+    from .compact import SummarizeError, summarize_with_fallback
 
     cfg = _safe_resolve_config()
     summarize_cfg = _plugin_summarize_config(cfg, plugin)
@@ -923,15 +923,16 @@ def summarize(plugin: str, agent_name: str) -> None:
     prompt = f"{system_prompt}\n\nTranscript:\n{transcript}"
     try:
         summary = _run(
-            summarize_text(
+            summarize_with_fallback(
                 prompt,
                 llm_provider=provider_type,
                 model=model,
                 base_url=provider_cfg.base_url or None,
                 api_key=provider_cfg.api_key or None,
+                settings=cfg.summarize,
             )
         )
-    except (ConfigEnvVarError, ValueError) as e:
+    except (ConfigEnvVarError, ValueError, SummarizeError) as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1) from None
 
