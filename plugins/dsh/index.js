@@ -18,6 +18,12 @@
  *              useful. The agent chooses when to search through the skill.
  *   recall   — registers a `memory-recall` skill (search → expand → transcript)
  *              that the model can invoke through the native `skill` tool.
+ *   tools    — when the host exposes a tool service, registers host-side
+ *              `memsearch_search` / `memsearch_expand` tools that run the same
+ *              queries from the host process, so recall also works under
+ *              confined shells where an in-shell CLI call cannot open the
+ *              single-process store (`recallToolEnabled: false` keeps the
+ *              skill-only path).
  *
  * The plugin is a plain ESM module with no build step. It is installed into a
  * DSH profile via `dsh plugin --profile <name> add <path>` (pnpm link), where
@@ -39,6 +45,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
+import { createIndexRegistry, registerRecallTools } from './recall.js'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, parse, sep } from 'node:path'
@@ -347,8 +354,12 @@ function embeddingFlag(projectDir) {
 }
 
 /** Fire-and-forget `memsearch index` refresh for a project. */
-function indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, milvusUri) {
+function indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, milvusUri, indexRegistry) {
   if (!existsSync(memoryDir)) return
+  // Completion promise for the index registry (recall tools wait on it); the
+  // callback settles it whether indexing succeeded or failed.
+  let settleIndex
+  const indexDone = new Promise((resolve) => { settleIndex = resolve })
   // Detach on POSIX so indexing can outlive a headless session. On Windows,
   // keep windowsHide effective and keep the host alive until indexing finishes.
   const child = execCommand(memsearchCmd,
@@ -361,8 +372,10 @@ function indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, milvu
     env: { ...process.env, MEMSEARCH_NO_WATCH: '1' },
   }, (error) => {
     if (error) ctx.logger.warn(`[memsearch] background index failed: ${error.message}`)
+    settleIndex()
   })
   if (process.platform !== 'win32') child.unref()
+  indexRegistry?.track(indexDone)
 }
 
 /**
@@ -1225,6 +1238,7 @@ export function apply(ctx, config = {}) {
     injectEnabled: config.injectEnabled !== false,
     summarizeEnabled: config.summarizeEnabled !== false,
     summarizeMode: config.summarizeMode,
+    recallToolEnabled: config.recallToolEnabled !== false,
   }
   const summarizeTimeoutMs = config.summarizeTimeoutMs
   // Node timers accept integer milliseconds through the signed 32-bit limit.
@@ -1261,6 +1275,10 @@ export function apply(ctx, config = {}) {
   opts.milvusUri = readMemsearchConfigValue(memsearchCmd, 'milvus.uri').value || ''
   const memoryDirFor = (projectDir) => join(memsearchDirFor(projectDir), 'memory')
 
+  // Pending background index runs; recall tools wait for them before opening
+  // the single-process store (freshness + no lock contention).
+  const indexRegistry = createIndexRegistry()
+
   const collectionCache = new Map()
   const compatibleCollectionCache = new Set()
   const bootProjectDir = process.cwd()
@@ -1282,6 +1300,21 @@ export function apply(ctx, config = {}) {
   // --- Recall skill (always available) ---
   registerMemoryRecallSkill(ctx, opts, memsearchCmd, bootProjectDir)
 
+  // --- Recall tools (host-side; skipped when the host has no tool service) ---
+  const recallToolNames = registerRecallTools(ctx, opts, {
+    memsearchCmd,
+    embeddingArgs: embeddingFlag,
+    projectDirFor,
+    resolveCollection,
+    indexRegistry,
+    logger: ctx.logger,
+  })
+  // When the host-side tools carry recall, the hint steers to them instead of
+  // the skill's in-shell commands, which fail under confined shells.
+  const recallHint = recallToolNames.length
+    ? '[memsearch] Recall available if needed. Use the memsearch_search tool (and memsearch_expand for details) when the question could benefit from past sessions, decisions, or work in this project.'
+    : RECALL_HINT
+
   // --- Config + distillation skills (always available) ---
   registerMemoryConfigSkill(ctx)
   registerMemoryToSkillSkill(ctx)
@@ -1298,7 +1331,7 @@ export function apply(ctx, config = {}) {
       const memoryDir = memoryDirFor(projectDirFor(agent.session))
       if (!hasMemoryFiles(memoryDir)) return decision
 
-      const memoryMessage = await createMemoryMessage(ctx, RECALL_HINT)
+      const memoryMessage = await createMemoryMessage(ctx, recallHint)
       return {
         ...decision,
         messages: [...decision.messages, memoryMessage],
@@ -1363,7 +1396,7 @@ export function apply(ctx, config = {}) {
     // boot-time index. The index is idempotent via chunk_hash dedup.
     const collection = resolveCollection(projectDir)
     if (collection && hasMemoryFiles(memoryDir)) {
-      indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, opts.milvusUri)
+      indexMemory(ctx, memsearchCmd, memoryDir, collection, projectDir, opts.milvusUri, indexRegistry)
     }
   }
 
@@ -1432,7 +1465,7 @@ export function apply(ctx, config = {}) {
   // Warm the index for this project once at startup (fire-and-forget).
   const bootMemoryDir = memoryDirFor(bootProjectDir)
   if (bootCollection && hasMemoryFiles(bootMemoryDir)) {
-    indexMemory(ctx, memsearchCmd, bootMemoryDir, bootCollection, bootProjectDir)
+    indexMemory(ctx, memsearchCmd, bootMemoryDir, bootCollection, bootProjectDir, opts.milvusUri, indexRegistry)
   }
 }
 
@@ -1442,6 +1475,9 @@ export function apply(ctx, config = {}) {
 
 /** Register the recall skill with the calling workspace's collection. */
 export { registerMemoryRecallSkill }
+
+/** Register the host-side recall tools (memsearch_search / memsearch_expand). */
+export { registerRecallTools, createIndexRegistry }
 
 /** Detect the dsh CLI command used by `summarizeMode: dsh-headless`. */
 export { detectDshCmd }
