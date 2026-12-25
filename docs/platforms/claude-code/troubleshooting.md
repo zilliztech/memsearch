@@ -206,6 +206,29 @@ After the first download, the model is cached at `~/.cache/huggingface/hub/` and
 
 ---
 
+## Maintenance Runner Cannot Find MemSearch
+
+The SessionEnd maintenance runner imports the installed `memsearch` CLI inside the plugin helper's
+own Python 3. When that import fails, the runner falls back to other interpreters and, as a last
+resort, bootstraps a temporary `uv run --with memsearch[onnx]` environment.
+
+**Symptoms:**
+
+- New `memsearch-*` entries appear in the uv cache after every session end
+- The runner resolves a newer memsearch than the one you installed (for example under a pinned or
+  minimum-release-age setup)
+
+**Fixes:**
+
+- Point the runner at the interpreter that already has MemSearch:
+  `export MEMSEARCH_PYTHON=/path/to/python` — a plain executable path, a full command line, or a
+  JSON argv all work.
+- Since 0.4.31, the unpinned uv bootstrap is only reached when a maintenance task is actually due.
+  Set `MEMSEARCH_MAINTENANCE_UV_FALLBACK=0` to disable it entirely; with it disabled and no usable
+  interpreter, maintenance tasks report an error instead of silently provisioning an environment.
+
+---
+
 ## Quick Reference
 
 | Symptom | Check | Fix |
