@@ -562,8 +562,9 @@ def expand(
             )
             anchor_text = expanded
 
+        # The transcript path is written unencoded and may contain spaces.
         anchor_match = re.search(
-            r"<!--\s*session:(\S+)\s+turn:(\S+)\s+transcript:(\S+)\s*-->",
+            r"<!--\s*session:(\S+)\s+turn:(\S+)\s+transcript:(.+?)\s*-->",
             anchor_text,
         )
         anchor = {}
