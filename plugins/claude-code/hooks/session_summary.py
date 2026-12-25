@@ -15,7 +15,7 @@ from journal_append import append_entry_bytes
 
 
 def real_turns(transcript):
-    """Keep the same visible user/assistant text as the Stop hook. Tool payloads are excluded."""
+    """Collect user turns and assistant replies, excluding tool payloads and local command traffic."""
     turns = {}
     current = None
     with transcript.open(encoding="utf-8", errors="replace") as stream:
@@ -39,16 +39,24 @@ def real_turns(transcript):
                     for block in content
                     if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
                 )
-            if not isinstance(content, str) or not content.strip():
+            content = content.strip() if isinstance(content, str) else ""
+            if role == "user" and (
+                entry.get("isCompactSummary") is True
+                or content.startswith(("<command-name>", "<local-command-stdout>"))
+            ):
+                # Claude Code can record these as user messages without setting isMeta.
+                current = None
+                continue
+            if not content:
                 continue
             if role == "user":
                 current = entry.get("uuid")
                 if not isinstance(current, str):
                     current = None
                 if current:
-                    turns[current] = ["[User]: " + content.strip()]
+                    turns[current] = ["[User]: " + content]
             elif current:
-                turns[current].append("[Claude Code]: " + content.strip())
+                turns[current].append("[Claude Code]: " + content)
     return turns
 
 

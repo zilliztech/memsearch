@@ -15,6 +15,12 @@ from tests.test_claude_hooks import _write_executable
 PLUGIN = Path("plugins/claude-code").resolve()
 HOOKS = json.loads((PLUGIN / ".claude-plugin/hooks.json").read_text())["hooks"]
 
+COMPACTION_MESSAGES = {
+    "compact-stdout": {"message": {"content": "<local-command-stdout>Compacted</local-command-stdout>"}},
+    "compact-command": {"message": {"content": [{"type": "text", "text": "<command-name>/compact</command-name>"}]}},
+    "compact-summary": {"isCompactSummary": True, "message": {"content": "Summary of the previous conversation."}},
+}
+
 
 @pytest.mark.skipif(os.name != "posix", reason="uses the plugin's POSIX command launcher")
 @pytest.mark.parametrize(
@@ -29,6 +35,7 @@ HOOKS = json.loads((PLUGIN / ".claude-plugin/hooks.json").read_text())["hooks"]
         ("session", "enable-late", [[2, 3]]),
         ("session", "disabled", []),
         ("session", "provider", [[1, 2, 3]]),
+        *(("session", boundary, [[1]]) for boundary in COMPACTION_MESSAGES),
     ],
 )
 def test_summary_batches_preserve_each_turn(tmp_path, mode, boundary, expected):
@@ -135,6 +142,12 @@ print("- Captured synthetic evidence.")
             (tmp_path / "fail-once").touch()
         if boundary in ("retry", "compact") and index == 2:
             fire("PreCompact")
+        if boundary in COMPACTION_MESSAGES:
+            fire("PreCompact")
+            with transcript.open("a") as stream:
+                entry = {"type": "user", "uuid": "host-compaction", **COMPACTION_MESSAGES[boundary]}
+                print(json.dumps(entry), file=stream)
+            break  # The user exits immediately after /compact, without sending another message.
 
     if boundary == "overlap":
         with ThreadPoolExecutor(max_workers=2) as workers:
@@ -157,4 +170,5 @@ print("- Captured synthetic evidence.")
     expected_turns = {f"turn-{n}" for batch in expected for n in batch}
     assert set(re.findall(r"<!-- session:sample turn:(turn-\d+) ", text)) == expected_turns
     assert text.count("- Captured synthetic evidence.") == len(expected) - (boundary == "retry")
+    assert "turn:host-compaction " not in text
     assert "fixture-answer-" not in text
