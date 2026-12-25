@@ -237,13 +237,15 @@ test("recall interrupts slow capture, serializes queries and resumes pending wor
   let release!: () => void;
   const first = coordinator.recall(async warning => {
     assert.equal(active, false);
-    assert.match(warning, /incomplete/);
+    assert.match(warning, /paused during recall/);
+    assert.doesNotMatch(warning, /incomplete/);
     order.push("first");
     await new Promise<void>(resolve => { release = resolve; });
     assert.equal(active, false);
     return "old memory";
   }, 10);
-  const second = coordinator.recall(async () => {
+  const second = coordinator.recall(async warning => {
+    assert.match(warning, /paused during recall/);
     order.push("second");
     assert.equal(active, false);
     throw new Error("query failed");
@@ -277,6 +279,15 @@ test("fast capture completes before recall and durable deferrals stay visible", 
   await coordinator.close(0);
 });
 
+test("real pending summaries keep the pending warning during recall", async () => {
+  const coordinator = new CaptureCoordinator(async () => ({ pending: true }));
+  await coordinator.initialize();
+  await coordinator.recall(async warning => {
+    assert.match(warning, /still being summarized or indexed/);
+  });
+  await coordinator.close(0);
+});
+
 test("recall waits for the real capture helper to exit before running its query", { timeout: 10000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), "memsearch-recall-yield-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -293,7 +304,7 @@ test("recall waits for the real capture helper to exit before running its query"
     await ready;
     const pid = Number(readFileSync(join(root, "pid"), "utf8"));
     const result = await coordinator.recall(async warning => {
-      assert.match(warning, /incomplete/);
+      assert.match(warning, /paused during recall/);
       assert.throws(() => process.kill(pid, 0), /ESRCH|no such process/i);
       await coordinator.close(0);
       return "queried after helper exit";
