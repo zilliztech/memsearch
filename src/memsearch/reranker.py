@@ -145,15 +145,23 @@ def _load_onnx_model(model_name: str) -> _OnnxCachedModel:
         return _onnx_cache[model_name]
 
 
+def _sigmoid(value: float) -> float:
+    """Compute a numerically stable sigmoid for scalar logits."""
+    if value >= 0:
+        return 1.0 / (1.0 + math.exp(-value))
+    exp_x = math.exp(value)
+    return exp_x / (1.0 + exp_x)
+
+
 def _extract_scores(logits: np.ndarray) -> list[float]:
     """Convert raw model logits to relevance scores."""
     if logits.ndim == 2 and logits.shape[1] == 1:
-        return [1.0 / (1.0 + math.exp(-float(x))) for x in logits[:, 0]]
+        return [_sigmoid(float(x)) for x in logits[:, 0]]
     if logits.ndim == 2 and logits.shape[1] == 2:
         exp = np.exp(logits - logits.max(axis=1, keepdims=True))
         softmax = exp / exp.sum(axis=1, keepdims=True)
         return softmax[:, 1].tolist()
-    return [1.0 / (1.0 + math.exp(-float(x))) for x in logits.flatten()]
+    return [_sigmoid(float(x)) for x in logits.flatten()]
 
 
 def _rerank_onnx(query: str, results: list[dict[str, Any]], model_name: str, top_k: int) -> list[dict[str, Any]]:
@@ -266,6 +274,8 @@ def rerank(
     list[dict]
         Results re-sorted by cross-encoder score.
     """
+    if top_k < 0:
+        raise ValueError("top_k must be non-negative")
     if not results:
         return []
 
