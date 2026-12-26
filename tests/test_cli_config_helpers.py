@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -447,6 +450,33 @@ def test_config_get_prints_lowercase_booleans(monkeypatch) -> None:
 
     assert result.exit_code == 0
     assert result.output.strip() == "false"
+
+
+def test_session_start_config_reads_do_not_load_pymilvus(tmp_path: Path) -> None:
+    # The hook starts a fresh CLI for each read. The pytest process already
+    # imports pymilvus during collection, so check in those fresh interpreters.
+    script = """
+import sys
+from memsearch.cli import cli
+
+cli(standalone_mode=False)
+assert "pymilvus" not in sys.modules, f"{sys.argv[1:]} imported pymilvus"
+"""
+    env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    for args in (["get", "milvus.collection"], ["list", "--resolved", "--json-output"]):
+        result = subprocess.run(
+            [sys.executable, "-c", script, "config", *args, "--default-collection", "hook_collection"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
+        if args[0] == "get":
+            assert result.stdout.strip() == "hook_collection"
+        else:
+            assert json.loads(result.stdout)["milvus"]["collection"] == "hook_collection"
 
 
 def test_config_get_default_collection_respects_explicit_config(tmp_path: Path, monkeypatch) -> None:
