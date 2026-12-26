@@ -689,6 +689,7 @@ def watch(
 ) -> None:
     """Watch PATHS for markdown changes and auto-index."""
     from .core import MemSearch
+    from .watcher import _WatchSession
 
     state_path = resolve_index_state_path(paths)
     cfg = _safe_resolve_config(
@@ -708,6 +709,7 @@ def watch(
     )
     ms = None
     watcher = None
+    session = _WatchSession()
     try:
         record_index_started(
             state_path,
@@ -726,8 +728,8 @@ def watch(
             description=description or "",
         )
 
-        # Initial index: ensure existing files are indexed before watching
-        report = _run(ms.index_with_report())
+        # The first live change reuses the embedding client from this scan.
+        report = session.loop.run_until_complete(ms.index_with_report())
         record_index_report(
             state_path,
             report,
@@ -755,7 +757,7 @@ def watch(
             )
 
         click.echo(f"Watching {len(paths)} path(s) for changes... (Ctrl+C to stop)")
-        watcher = ms.watch(on_event=_on_event, on_error=_on_error, debounce_ms=cfg.watch.debounce_ms)
+        watcher = ms.watch(on_event=_on_event, on_error=_on_error, debounce_ms=cfg.watch.debounce_ms, _session=session)
         while True:
             import time
 
@@ -786,6 +788,7 @@ def watch(
     finally:
         if watcher is not None:
             watcher.stop()
+        session.close()
         if ms is not None:
             ms.close()
 

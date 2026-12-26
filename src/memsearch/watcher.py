@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from collections.abc import Callable
@@ -18,6 +19,33 @@ from watchdog.observers import Observer
 logger = logging.getLogger(__name__)
 
 DEFAULT_DEBOUNCE_MS = 1500
+
+
+class _WatchSession:
+    """Keep pooled async clients on one loop from the initial scan through live edits."""
+
+    def __init__(self) -> None:
+        self.loop = asyncio.new_event_loop()
+        self.lock = threading.Lock()
+
+    def close(self) -> None:
+        # A debounce timer may already be indexing when the observer stops.
+        # Let it finish before closing the loop and the store.
+        with self.lock:
+            try:
+                self.loop.run_until_complete(self._shutdown())
+            finally:
+                self.loop.close()
+
+    async def _shutdown(self) -> None:
+        # Preserve asyncio.run's cleanup if Ctrl+C interrupted the initial scan.
+        pending = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        await self.loop.shutdown_asyncgens()
+        await self.loop.shutdown_default_executor()
 
 
 class _MarkdownHandler(FileSystemEventHandler):
