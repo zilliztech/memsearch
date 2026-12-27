@@ -73,6 +73,11 @@ class MemSearch:
     description:
         Best-effort collection metadata written during creation. Some backends
         may not return it; indexing and search do not depend on it.
+    bm25_analyzer:
+        Optional BM25 text analyzer for the ``content`` field. Accepts a
+        built-in preset name (``"standard"``, ``"english"``, ``"chinese"``),
+        a raw Milvus ``analyzer_params`` dict, or ``None``/``""`` for the
+        Milvus default.
     max_chunk_size:
         Maximum number of characters per chunk. Must be a positive integer.
     ignore_files:
@@ -96,6 +101,7 @@ class MemSearch:
         milvus_token: str | None = None,
         collection: str = "memsearch_chunks",
         description: str = "",
+        bm25_analyzer: str | dict[str, Any] | None = None,
         max_chunk_size: int = 1500,
         overlap_lines: int = 2,
         ignore_files: list[str] | None = None,
@@ -121,6 +127,7 @@ class MemSearch:
             collection=collection,
             dimension=self._embedder.dimension,
             description=description,
+            bm25_analyzer=bm25_analyzer,
             _create_if_missing=False,
         )
         self._reranker_model = reranker_model

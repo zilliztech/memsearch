@@ -3,12 +3,70 @@
 from __future__ import annotations
 
 import importlib.metadata
+import json
 import logging
 import operator
 from pathlib import Path
 from typing import Any, ClassVar
 
 logger = logging.getLogger(__name__)
+
+VALID_BM25_ANALYZERS: tuple[str, ...] = ("standard", "english", "chinese")
+
+
+def validate_bm25_analyzer(value: str) -> str:
+    """Validate and normalize a string ``bm25_analyzer`` preset name."""
+    if not isinstance(value, str):
+        raise ValueError(f"bm25_analyzer must be a string, got {type(value).__name__}")
+    normalized = value.strip().lower()
+    if normalized and normalized not in VALID_BM25_ANALYZERS:
+        allowed = ", ".join(VALID_BM25_ANALYZERS)
+        raise ValueError(f"bm25_analyzer must be one of ({allowed}) or empty string for Milvus default, got {value!r}")
+    return normalized
+
+
+def resolve_analyzer_params(
+    bm25_analyzer: str | dict[str, Any] | None,
+    *,
+    is_lite: bool,
+) -> dict[str, Any] | None:
+    """Translate *bm25_analyzer* into a Milvus ``analyzer_params`` dict.
+
+    Returns ``None`` when no explicit analyzer is requested so collection
+    creation preserves the default Milvus schema.
+    """
+    if bm25_analyzer is None:
+        return None
+    if isinstance(bm25_analyzer, dict):
+        if not bm25_analyzer:
+            raise ValueError("bm25_analyzer dict must not be empty")
+        return dict(bm25_analyzer)
+    if not isinstance(bm25_analyzer, str):
+        raise ValueError(f"bm25_analyzer must be a string, dict, or None, got {type(bm25_analyzer).__name__}")
+
+    normalized = validate_bm25_analyzer(bm25_analyzer)
+    if not normalized:
+        return None
+    if normalized == "standard":
+        return {"type": "standard"}
+    if normalized == "chinese":
+        # Milvus Lite 3.x only accepts {"tokenizer": "jieba"} (not {"type": "chinese"}),
+        # while Milvus Server 2.5+ and Zilliz Cloud provide the built-in "chinese" preset.
+        return {"tokenizer": "jieba"} if is_lite else {"type": "chinese"}
+    if normalized == "english":
+        if is_lite:
+            raise ValueError(
+                "bm25_analyzer='english' is not supported by local Milvus Lite "
+                "(supported presets: 'standard', 'chinese'). "
+                "Use Milvus Server or Zilliz Cloud for the built-in English analyzer."
+            )
+        return {"type": "english"}
+    return None  # pragma: no cover
+
+
+def _is_standard_analyzer(params: dict[str, Any]) -> bool:
+    """Return whether *params* is equivalent to the default standard analyzer."""
+    return params in ({"type": "standard"}, {"tokenizer": "standard"})
 
 
 class CollectionNotFoundError(RuntimeError):
@@ -95,6 +153,7 @@ class MilvusStore:
         collection: str = DEFAULT_COLLECTION,
         dimension: int | None = 1536,
         description: str = "",
+        bm25_analyzer: str | dict[str, Any] | None = None,
         _create_if_missing: bool = False,
     ) -> None:
         is_local = not uri.startswith(("http", "tcp", "unix:"))
@@ -108,6 +167,8 @@ class MilvusStore:
         self._collection = collection
         self._dimension = dimension
         self._description = description
+        self._bm25_analyzer = bm25_analyzer
+        self._analyzer_params = resolve_analyzer_params(bm25_analyzer, is_lite=is_local)
         self._collection_exists = False
 
         may_create = _create_if_missing and dimension is not None
@@ -135,7 +196,14 @@ class MilvusStore:
         client = self._connected_client()
         if client.has_collection(self._collection):
             self._collection_exists = True
-            self._check_dimension()
+            info = (
+                client.describe_collection(self._collection)
+                if (self._dimension is not None or self._analyzer_params is not None)
+                else None
+            )
+            if info is not None:
+                self._check_dimension(info)
+                self._check_analyzer(info)
             self._load_collection()
             return
 
@@ -155,7 +223,15 @@ class MilvusStore:
         )
         schema.add_field(field_name="chunk_hash", datatype=DataType.VARCHAR, max_length=64, is_primary=True)
         schema.add_field(field_name="embedding", datatype=DataType.FLOAT_VECTOR, dim=self._dimension)
-        schema.add_field(field_name="content", datatype=DataType.VARCHAR, max_length=65535, enable_analyzer=True)
+        content_field_kwargs: dict[str, Any] = {
+            "field_name": "content",
+            "datatype": DataType.VARCHAR,
+            "max_length": 65535,
+            "enable_analyzer": True,
+        }
+        if self._analyzer_params is not None:
+            content_field_kwargs["analyzer_params"] = self._analyzer_params
+        schema.add_field(**content_field_kwargs)
         schema.add_field(field_name="sparse_vector", datatype=DataType.SPARSE_FLOAT_VECTOR)
         schema.add_field(field_name="source", datatype=DataType.VARCHAR, max_length=1024)
         schema.add_field(field_name="heading", datatype=DataType.VARCHAR, max_length=HEADING_MAX_BYTES)
@@ -175,11 +251,20 @@ class MilvusStore:
         index_params.add_index(field_name="embedding", index_type="FLAT", metric_type="COSINE")
         index_params.add_index(field_name="sparse_vector", index_type="SPARSE_INVERTED_INDEX", metric_type="BM25")
 
-        client.create_collection(
-            collection_name=self._collection,
-            schema=schema,
-            index_params=index_params,
-        )
+        try:
+            client.create_collection(
+                collection_name=self._collection,
+                schema=schema,
+                index_params=index_params,
+            )
+        except Exception as exc:
+            if self._is_lite and "jieba" in str(exc).lower():
+                raise RuntimeError(
+                    "Chinese BM25 tokenization on local Milvus Lite requires the optional 'jieba' package. "
+                    "Install it with 'pip install jieba' (or 'uv pip install jieba'), "
+                    "or use Milvus Server / Zilliz Cloud which includes built-in Chinese analysis."
+                ) from exc
+            raise
         self._collection_exists = True
         self._load_collection()
 
@@ -210,11 +295,12 @@ class MilvusStore:
         except TypeError:
             client.load_collection(self._collection)
 
-    def _check_dimension(self) -> None:
+    def _check_dimension(self, info: dict[str, Any] | None = None) -> None:
         """Verify that the existing collection's embedding dimension matches."""
         if self._dimension is None:
             return  # no dimension specified — skip check (read-only mode)
-        info = self._connected_client().describe_collection(self._collection)
+        if info is None:
+            info = self._connected_client().describe_collection(self._collection)
         for field in info.get("fields", []):
             if field.get("name") == "embedding":
                 existing_dim = field.get("params", {}).get("dim")
@@ -227,6 +313,51 @@ class MilvusStore:
                         f"or use a different --milvus-uri / --collection."
                     )
                 break
+
+    def _check_analyzer(self, info: dict[str, Any] | None = None) -> None:
+        """Warn when an existing collection's BM25 analyzer differs from config."""
+        if self._analyzer_params is None:
+            return
+        if info is None:
+            info = self._connected_client().describe_collection(self._collection)
+        for field in info.get("fields", []):
+            if field.get("name") != "content":
+                continue
+            params = field.get("params", {})
+            raw_existing = params.get("analyzer_params")
+            if raw_existing is None:
+                if not _is_standard_analyzer(self._analyzer_params):
+                    logger.warning(
+                        "BM25 analyzer mismatch: collection '%s' uses the default analyzer, "
+                        "but bm25_analyzer=%r is configured. "
+                        "Run 'memsearch reset --yes' and re-index to apply the new analyzer.",
+                        self._collection,
+                        self._bm25_analyzer,
+                    )
+                return
+
+            if isinstance(raw_existing, str):
+                try:
+                    existing = json.loads(raw_existing)
+                except ValueError:
+                    return
+            elif isinstance(raw_existing, dict):
+                existing = raw_existing
+            else:
+                return
+
+            if existing != self._analyzer_params and not (
+                _is_standard_analyzer(existing) and _is_standard_analyzer(self._analyzer_params)
+            ):
+                logger.warning(
+                    "BM25 analyzer mismatch: collection '%s' uses analyzer_params=%s, "
+                    "but configured analyzer_params=%s. "
+                    "Run 'memsearch reset --yes' and re-index to apply the new analyzer.",
+                    self._collection,
+                    existing,
+                    self._analyzer_params,
+                )
+            return
 
     def upsert(self, chunks: list[dict[str, Any]]) -> int:
         """Insert or update chunks (keyed by ``chunk_hash`` primary key).

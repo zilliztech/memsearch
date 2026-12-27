@@ -38,6 +38,7 @@ def test_build_cli_overrides_maps_only_non_none_values() -> None:
         collection="custom_chunks",
         milvus_uri="http://localhost:19530",
         milvus_token=None,
+        bm25_analyzer="chinese",
         llm_provider="gemini",
         llm_model="gemini-3-flash-preview",
         prompt_file="prompts/compact.txt",
@@ -59,6 +60,7 @@ def test_build_cli_overrides_maps_only_non_none_values() -> None:
         "milvus": {
             "collection": "custom_chunks",
             "uri": "http://localhost:19530",
+            "bm25_analyzer": "chinese",
         },
         "llm": {
             "provider": "gemini",
@@ -99,6 +101,7 @@ def test_cfg_to_memsearch_kwargs_translates_resolved_config() -> None:
     cfg.milvus.uri = "http://milvus.local:19530"
     cfg.milvus.token = "milvus-token"
     cfg.milvus.collection = "team_notes"
+    cfg.milvus.bm25_analyzer = "chinese"
     cfg.chunking.max_chunk_size = 1800
     cfg.chunking.overlap_lines = 4
     cfg.indexing.ignore_files = [".gitignore"]
@@ -120,6 +123,7 @@ def test_cfg_to_memsearch_kwargs_translates_resolved_config() -> None:
         "milvus_uri": "http://milvus.local:19530",
         "milvus_token": "milvus-token",
         "collection": "team_notes",
+        "bm25_analyzer": "chinese",
         "max_chunk_size": 1800,
         "overlap_lines": 4,
         "ignore_files": [".gitignore", ".cursorignore"],
