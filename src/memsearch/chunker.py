@@ -232,6 +232,8 @@ def _split_large_section(
             overlap_start = max(0, len(current_lines) - overlap)
             current_lines = current_lines[overlap_start:]
             current_lines.append(line)  # re-add the rolled-back line
+            while len("\n".join(current_lines)) > max_size:  # drop overlap that does not fit
+                current_lines.pop(0)
             current_start = i - len(current_lines) + 1
             continue
 
