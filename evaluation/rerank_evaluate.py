@@ -42,7 +42,8 @@ def metrics(ids: list[str], positives: list[str]) -> dict[str, float]:
 
 
 def read_jsonl(path: Path, key: str) -> dict[str, Any]:
-    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    with path.open(encoding="utf-8") as file:
+        rows = [json.loads(line) for line in file if line.strip()]
     indexed = {row[key]: row for row in rows}
     if len(indexed) != len(rows):
         raise ValueError(f"Duplicate {key} in {path.name}")
