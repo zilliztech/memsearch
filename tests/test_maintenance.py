@@ -410,6 +410,77 @@ def test_parse_task_response_preserves_braces_inside_content() -> None:
     assert parsed["content"] == "# Project Memory\n\nUse {braces} safely."
 
 
+def test_parse_task_response_handles_fenced_code_block_with_space_inside_fenced_json() -> None:
+    content = '# Project Memory\n\nExample: ```json\n{"port": 8080} ```\nDone.'
+    raw = "```json\n" + json.dumps({"action": "replace", "reason": "durable update", "content": content}) + "\n```"
+
+    parsed = _parse_task_response(raw)
+
+    assert parsed == {"action": "replace", "reason": "durable update", "content": content}
+
+
+def test_parse_task_response_handles_fence_immediately_after_brace_inside_fenced_json() -> None:
+    content = 'a {"port": 1}``` b'
+    raw = "```json\n" + json.dumps({"action": "replace", "reason": "durable update", "content": content}) + "\n```"
+
+    parsed = _parse_task_response(raw)
+
+    assert parsed == {"action": "replace", "reason": "durable update", "content": content}
+
+
+def test_parse_task_response_handles_nested_action_code_block_inside_fenced_json() -> None:
+    raw = (
+        "Here is the update:\n```json\n"
+        "{\n"
+        '  "action": "replace",\n'
+        '  "reason": "durable update",\n'
+        '  "content": "# Project Memory\n```json\n{\\"action\\": \\"none\\", \\"reason\\": \\"example\\"}\n```\nMore."\n'
+        "}\n"
+        "```\n"
+    )
+
+    parsed = _parse_task_response(raw)
+
+    assert parsed == {
+        "action": "replace",
+        "reason": "durable update",
+        "content": '# Project Memory\n```json\n{"action": "none", "reason": "example"}\n```\nMore.',
+    }
+
+
+def test_parse_task_response_rejects_broken_fenced_json_followed_by_example() -> None:
+    raw = '```json\n{"action":"replace","content":"real",}\n```\nFormat: {"action":"replace","content":"EXAMPLE"}'
+
+    with pytest.raises(
+        RuntimeError,
+        match="did not return valid JSON",
+    ):
+        _parse_task_response(raw)
+
+
+def test_parse_task_response_handles_raw_newlines_and_inner_code_block_in_fenced_json() -> None:
+    raw = (
+        "```json\n"
+        "{\n"
+        '  "action": "replace",\n'
+        '  "reason": "update",\n'
+        '  "content": "# Docs\n```json\n{\\"port\\": 8080}\n```\nEnd."\n'
+        "}\n"
+        "```"
+    )
+
+    parsed = _parse_task_response(raw)
+
+    assert parsed["action"] == "replace"
+    assert parsed["content"] == '# Docs\n```json\n{"port": 8080}\n```\nEnd.'
+
+
+def test_parse_task_response_prefers_final_object_inside_one_fence() -> None:
+    raw = '```json\n{"action":"none","reason":"draft"}\n{"action":"replace","content":"final"}\n```'
+
+    assert _parse_task_response(raw) == {"action": "replace", "content": "final"}
+
+
 def test_parse_task_response_rejects_truncated_json() -> None:
     raw = '## Result\n{"action":"replace","content":"# Project Memory'
 
