@@ -498,7 +498,8 @@ def load_config_file(path: Path | str) -> dict[str, Any]:
     p = Path(path).expanduser()
     if not p.is_file():
         return {}
-    text = p.read_text(encoding="utf-8")
+    # utf-8-sig drops the BOM that some Windows editors write; tomllib rejects it.
+    text = p.read_text(encoding="utf-8-sig")
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
