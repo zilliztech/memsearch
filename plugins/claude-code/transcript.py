@@ -121,11 +121,19 @@ def find_turn_context(
 
     Returns (context_turns, target_index_in_result).
     """
+    if not target_uuid:
+        return [], -1
+
     target_idx = -1
     for i, turn in enumerate(turns):
-        if turn.uuid.startswith(target_uuid) or target_uuid.startswith(turn.uuid[:8]):
+        if turn.uuid == target_uuid:
             target_idx = i
             break
+    if target_idx == -1:
+        for i, turn in enumerate(turns):
+            if not turn.uuid.isdigit() and turn.uuid.startswith(target_uuid):
+                target_idx = i
+                break
 
     if target_idx == -1:
         return [], -1

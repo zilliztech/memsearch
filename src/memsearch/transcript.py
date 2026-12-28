@@ -456,7 +456,8 @@ def select_turns(turns: list[Turn], turn_id: str | None, context: int) -> list[T
         if t.uuid == turn_id:
             return turns[max(0, i - context) : i + context + 1]
     for i, t in enumerate(turns):
-        if t.uuid and (t.uuid.startswith(turn_id) or turn_id.startswith(t.uuid[:8])):
+        # Numeric ids (Antigravity step indices) only match exactly: "1" is not "10".
+        if t.uuid and not t.uuid.isdigit() and t.uuid.startswith(turn_id):
             return turns[max(0, i - context) : i + context + 1]
     return turns  # turn not found (e.g. format has no per-turn ids) → return all
 

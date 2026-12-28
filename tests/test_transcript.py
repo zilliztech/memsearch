@@ -77,6 +77,22 @@ def test_find_turn_context_supports_uuid_prefix() -> None:
     assert idx == 1
 
 
+def test_find_turn_context_prefers_exact_match_and_rejects_reverse_prefix() -> None:
+    turns = [
+        type("T", (), {"uuid": ""})(),
+        type("T", (), {"uuid": "1"})(),
+        type("T", (), {"uuid": "120"})(),
+        type("T", (), {"uuid": "12"})(),
+        type("T", (), {"uuid": "12345678-aaaa"})(),
+    ]
+
+    assert find_turn_context(turns, "12", context=0) == ([turns[3]], 0)
+    assert find_turn_context(turns, "13", context=0) == ([], -1)
+    assert find_turn_context(turns[2:4], "1", context=0) == ([], -1)
+    assert find_turn_context(turns, "12345678-bbbb", context=0) == ([], -1)
+    assert find_turn_context(turns, "", context=0) == ([], -1)
+
+
 def test_helpers_format_and_summarize() -> None:
     assert _strip_hook_tags("<command-x>rm</command-x>keep") == "keep"
     assert _extract_time("2026-03-07T05:10:11.123Z") == "05:10:11"

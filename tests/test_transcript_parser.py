@@ -256,6 +256,30 @@ def test_select_turns_by_id(tmp_path: Path) -> None:
     assert [t.text for t in sel] == ["two"]
 
 
+def test_select_turns_rejects_reverse_prefix_and_prefers_exact() -> None:
+    short_turns = [
+        tr.Turn(role="user", uuid="1", text="first"),
+        tr.Turn(role="assistant", uuid="2", text="reply 1"),
+        tr.Turn(role="user", uuid="11", text="eleventh"),
+    ]
+    assert tr.select_turns(short_turns, "12", context=0) == short_turns
+    assert tr.select_turns(short_turns[1:], "1", context=0) == short_turns[1:]
+
+    uuid_turns = [
+        tr.Turn(role="user", uuid="12345678-aaaa", text="collision"),
+        tr.Turn(role="user", uuid="99999999-zzzz", text="other"),
+    ]
+    assert tr.select_turns(uuid_turns, "12345678-bbbb", context=0) == uuid_turns
+    assert tr.select_turns(uuid_turns, "12345678", context=0) == [uuid_turns[0]]
+
+    with_exact = [
+        *short_turns,
+        tr.Turn(role="user", uuid="120", text="hundred-twenty"),
+        tr.Turn(role="user", uuid="12", text="twelfth"),
+    ]
+    assert tr.select_turns(with_exact, "12", context=0) == [with_exact[4]]
+
+
 def test_tool_output_is_clipped(tmp_path: Path) -> None:
     p = _write(
         tmp_path / "c.jsonl",
