@@ -8,7 +8,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from memsearch.store import MilvusStore, _local_open_error_message
+from memsearch.store import (
+    CONTENT_MAX_BYTES,
+    HEADING_MAX_BYTES,
+    SOURCE_MAX_BYTES,
+    MilvusStore,
+    _has_unordered_lite_iterator,
+    _local_open_error_message,
+)
 
 
 @pytest.fixture
@@ -554,3 +561,204 @@ def test_concurrent_open_is_not_reported_as_incompatibility(tmp_path: Path):
     finally:
         holder.kill()
         holder.wait(timeout=30)
+
+
+def test_query_helpers_paginate_real_milvus_lite(store: MilvusStore, monkeypatch: pytest.MonkeyPatch):
+    assert store.query() == []
+    assert store.indexed_sources() == set()
+    assert store.hashes_by_source("/tmp/missing.md") == set()
+
+    # Deliberately insert non-monotonic primary keys so unordered iterator bugs surface.
+    hashes = ["d_hash", "b_hash", "a_hash", "e_hash", "c_hash"]
+    chunks = [
+        {
+            "embedding": [1.0, 0.0, 0.0, 0.0],
+            "content": f"chunk {h}",
+            "source": f"/tmp/doc{i % 3}.md",
+            "heading": "",
+            "chunk_hash": h,
+            "heading_level": 0,
+            "start_line": i,
+            "end_line": i,
+        }
+        for i, h in enumerate(hashes)
+    ]
+    store.upsert(chunks)
+    monkeypatch.setattr(MilvusStore, "_QUERY_BATCH_SIZE", 2)
+    monkeypatch.setattr(MilvusStore, "_METADATA_QUERY_BATCH_SIZE", 2)
+
+    rows = store.query()
+    assert len(rows) == 5
+    assert sorted(row["chunk_hash"] for row in rows) == sorted(hashes)
+    assert store.indexed_sources() == {"/tmp/doc0.md", "/tmp/doc1.md", "/tmp/doc2.md"}
+    assert store.hashes_by_source("/tmp/doc0.md") == {"d_hash", "e_hash"}
+    assert store.hashes_by_source("/tmp/missing.md") == set()
+
+
+def test_iter_query_forwards_args_and_closes_on_success_and_error(
+    store: MilvusStore,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    assert MilvusStore._QUERY_BATCH_SIZE == 50
+    assert MilvusStore._METADATA_QUERY_BATCH_SIZE == 1000
+    monkeypatch.setattr("memsearch.store._has_unordered_lite_iterator", lambda: False)
+
+    iterator_ok = Mock()
+    iterator_ok.next.side_effect = [[{"source": "a.md"}], [{"source": "b.md"}], []]
+    query_iterator = Mock(return_value=iterator_ok)
+    monkeypatch.setattr(store._client, "query_iterator", query_iterator)
+
+    assert store.indexed_sources() == {"a.md", "b.md"}
+    query_iterator.assert_called_once_with(
+        collection_name=store._collection,
+        batch_size=MilvusStore._METADATA_QUERY_BATCH_SIZE,
+        filter='chunk_hash != ""',
+        output_fields=["source"],
+        reduce_stop_for_best=False,
+    )
+    iterator_ok.close.assert_called_once_with()
+
+    iterator_ok.reset_mock()
+    iterator_ok.next.side_effect = [[{"chunk_hash": "h1"}], []]
+    query_iterator.reset_mock()
+    assert store.hashes_by_source('dir\\"a.md') == {"h1"}
+    query_iterator.assert_called_once_with(
+        collection_name=store._collection,
+        batch_size=MilvusStore._METADATA_QUERY_BATCH_SIZE,
+        filter='source == "dir\\\\\\"a.md"',
+        output_fields=["chunk_hash"],
+        reduce_stop_for_best=False,
+    )
+    iterator_ok.close.assert_called_once_with()
+
+    iterator_err = Mock()
+    iterator_err.next.side_effect = [[{"chunk_hash": "h1"}], RuntimeError("boom")]
+    query_iterator.reset_mock()
+    query_iterator.return_value = iterator_err
+    with pytest.raises(RuntimeError, match="boom"):
+        store.query()
+    query_iterator.assert_called_once_with(
+        collection_name=store._collection,
+        batch_size=MilvusStore._QUERY_BATCH_SIZE,
+        filter='chunk_hash != ""',
+        output_fields=MilvusStore._QUERY_FIELDS,
+        reduce_stop_for_best=False,
+    )
+    iterator_err.close.assert_called_once_with()
+
+
+def test_iter_query_falls_back_when_client_lacks_query_iterator():
+    class MinimalClient:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        def query(self, **kwargs: object) -> list[dict[str, str]]:
+            self.calls.append(kwargs)
+            return [{"chunk_hash": "h1", "source": "a.md"}]
+
+    store = MilvusStore.__new__(MilvusStore)
+    store._collection = "test_col"
+    store._collection_exists = True
+    store._is_lite = False
+    stub = MinimalClient()
+    store._client = stub
+
+    assert store.query(filter_expr='source == "a.md"') == [{"chunk_hash": "h1", "source": "a.md"}]
+    assert stub.calls == [
+        {
+            "collection_name": "test_col",
+            "filter": 'source == "a.md"',
+            "output_fields": MilvusStore._QUERY_FIELDS,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        (None, False),
+        ("2.5.1", False),
+        ("3.0.0", True),
+        ("3.1.1", True),
+        ("3.2.0", True),
+        ("3.2.1rc1", True),
+        ("3.2.1", False),
+        ("3.2.2", False),
+        ("3.3.0", False),
+        ("4.0.0", False),
+    ],
+)
+def test_has_unordered_lite_iterator_versions(
+    monkeypatch: pytest.MonkeyPatch,
+    version: str | None,
+    expected: bool,
+):
+    import importlib.metadata
+
+    def fake_version(name: str) -> str:
+        assert name == "milvus-lite"
+        if version is None:
+            raise importlib.metadata.PackageNotFoundError(name)
+        return version
+
+    monkeypatch.setattr(importlib.metadata, "version", fake_version)
+    assert _has_unordered_lite_iterator() is expected
+
+
+def test_iter_query_falls_back_only_on_affected_lite_versions(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("memsearch.store._has_unordered_lite_iterator", lambda: True)
+
+    iterator = Mock()
+    iterator.next.side_effect = [[{"chunk_hash": "h1"}], []]
+    query_iterator = Mock(return_value=iterator)
+    query = Mock(return_value=[{"chunk_hash": "h_fallback"}])
+
+    store = MilvusStore.__new__(MilvusStore)
+    store._collection = "test_col"
+    store._collection_exists = True
+    store._client = Mock(query_iterator=query_iterator, query=query)
+
+    store._is_lite = True
+    assert store.hashes_by_source("a.md") == {"h_fallback"}
+    query.assert_called_once_with(
+        collection_name="test_col",
+        filter='source == "a.md"',
+        output_fields=["chunk_hash"],
+    )
+    query_iterator.assert_not_called()
+
+    query.reset_mock()
+    store._is_lite = False
+    assert store.hashes_by_source("a.md") == {"h1"}
+    query_iterator.assert_called_once()
+    query.assert_not_called()
+
+
+def test_query_large_content_stays_within_grpc_batch_budget(store: MilvusStore):
+    # Worst-case single batch of full rows must stay under the 4 MiB default gRPC limit.
+    max_row_bytes = CONTENT_MAX_BYTES + SOURCE_MAX_BYTES + HEADING_MAX_BYTES + 64
+    assert MilvusStore._QUERY_BATCH_SIZE * max_row_bytes < 4 * 1024 * 1024
+
+    expected = {}
+    chunks = []
+    for i in range(60):
+        h = f"{(i * 37) % 60:02d}_chunk_{i:02d}"
+        content = f"row-{i:02d}-" + ("x" * 12_000)
+        expected[h] = content
+        chunks.append(
+            {
+                "embedding": [1.0, 0.0, 0.0, 0.0],
+                "content": content,
+                "source": f"/tmp/large_{i % 5}.md",
+                "heading": "h",
+                "chunk_hash": h,
+                "heading_level": 1,
+                "start_line": i,
+                "end_line": i,
+            }
+        )
+    store.upsert(chunks)
+
+    rows = store.query()
+    assert len(rows) == 60
+    assert {r["chunk_hash"]: r["content"] for r in rows} == expected
