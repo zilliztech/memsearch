@@ -11,6 +11,16 @@ from contextlib import ExitStack
 from pathlib import Path
 
 DEFAULT_MODEL = "gemini-4-hydrogen-low"
+# Strip terminal-multiplexer pane identifiers so GUI/harness clients that track
+# an interactive `agy` session by pane env vars (e.g. Herdr / Alma) do not
+# mistake the short-lived headless helper for the user's active conversation.
+_HOST_PANE_ENV_VARS = (
+    "HC_TERMINAL_ID",
+    "HC_TERMINAL_SOCKET",
+    "HC_SCOPE",
+    "HERDR_PANE_ID",
+    "HERDR_ENV",
+)
 
 
 class NativeGenerationError(RuntimeError):
@@ -24,6 +34,8 @@ class NativeGenerationError(RuntimeError):
 def generate(prompt: str, *, model: str = "", timeout: int = 180) -> str:
     plugin = Path(__file__).resolve().parents[1]
     env = {**os.environ, "MEMSEARCH_DISABLE": "1", "MEMSEARCH_AGY_HELPER": "1", "MEMSEARCH_NO_WATCH": "1"}
+    for key in _HOST_PANE_ENV_VARS:
+        env.pop(key, None)
     # Only the bundled custom agent is discovered in this temporary workspace.
     # Authentication remains in the existing HOME; no auth/config is copied.
     with ExitStack() as stack:
