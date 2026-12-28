@@ -16,8 +16,8 @@ def test_milvus_dependency_floors_are_split_by_platform():
     }
 
     assert milvus_dependencies == {
-        "milvus-lite>=2.5.0; sys_platform != 'win32'",
-        "milvus-lite>=3.1.1; sys_platform == 'win32'",
-        "pymilvus>=2.5.0,!=2.6.10; sys_platform != 'win32'",
+        "milvus-lite>=2.5.0,!=3.0.*,!=3.1.*,!=3.2.0; sys_platform != 'win32'",
+        "milvus-lite>=3.2.1; sys_platform == 'win32'",
+        "pymilvus>=2.5.1,!=2.6.10; sys_platform != 'win32'",
         "pymilvus>=2.6.11; sys_platform == 'win32'",
     }
