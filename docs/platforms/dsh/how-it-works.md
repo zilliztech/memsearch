@@ -46,6 +46,8 @@ The plugin registers `memory-recall` through DSH's native skill service. The age
 | **Expand** | Full markdown section around a result | Recover surrounding rationale and outcomes |
 | **Transcript** | Original DSH conversation and tool activity | Confirm exact commands, paths, or wording |
 
+When the DSH build exposes a tool service, the plugin additionally registers two host-side tools: `memsearch_search` (query, optional `topK` and `sourcePrefix`) returns the same JSON hits as the CLI, and `memsearch_expand` (a `chunkHash`) returns the full markdown section. They run the memsearch CLI from the host process — the same context that already runs background indexing — so recall keeps working under confined shells, where an in-shell CLI call cannot open the single-process Milvus Lite store. Each search waits (bounded) for pending background index runs first, so memory captured this turn is searchable immediately, and concurrent tool calls are serialized. On hosts without a tool service, or with `recallToolEnabled: false`, recall stays skill-only and behavior is unchanged.
+
 The same markdown journal can contain entries produced by Claude Code, Codex, Antigravity, DSH, OpenClaw, OpenCode, and WorkBuddy. Recall is not limited to the platform that wrote a memory.
 
 ## Summarization
@@ -90,6 +92,7 @@ Each task runs only when new journal content exists and its minimum interval has
 | Path | Purpose |
 |------|---------|
 | `plugins/dsh/index.js` | DSH lifecycle integration, host routes, capture, recall hints, and maintenance |
+| `plugins/dsh/recall.js` | Host-side `memsearch_search` / `memsearch_expand` recall tools |
 | `plugins/dsh/client.js` | Web dock, candidate review UI, and read-only memory browser |
 | `plugins/dsh/skills/` | Native `memory-recall`, `memory-config`, and memory-to-skill instructions |
 | `plugins/dsh/scripts/` | Summarization, transcript parsing, collection derivation, and maintenance helpers |
