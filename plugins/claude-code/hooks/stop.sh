@@ -48,13 +48,9 @@ TRANSCRIPT_PATH=$(_json_val "$INPUT" "transcript_path" "")
 if [ -z "$TRANSCRIPT_PATH" ] || [ ! -f "$TRANSCRIPT_PATH" ]; then
   if [ "$PLUGIN_PLATFORM" = workbuddy ]; then
     printf '%s\n' '[memsearch] WorkBuddy Stop did not supply a readable transcript_path; no memory saved.' >&2
+  else
+    echo '[memsearch] Stop summary skipped: transcript unavailable.' >&2
   fi
-  echo '{}'
-  exit 0
-fi
-
-# Check if transcript is empty (< 3 lines = no real content)
-if [ "$PLUGIN_PLATFORM" = claude-code ] && [ "$(wc -l < "$TRANSCRIPT_PATH")" -lt 3 ]; then
   echo '{}'
   exit 0
 fi
@@ -69,35 +65,16 @@ fi
 
 if [ "$PLUGIN_PLATFORM" = workbuddy ]; then
   exchange=$(_memsearch transcript "$TRANSCRIPT_PATH" --for-summary) || { echo '{}'; exit 0; }
-  PARSED=$(_json_val "$exchange" text "")
-  LAST_USER_TURN_UUID=$(_json_val "$exchange" turn "")
 else
-  # Parse in a subshell to reuse the resolved Python command without changing
-  # this hook's state. Extract the last turn only (one question + all responses).
-  PARSED=$(source "$SCRIPT_DIR/parse-transcript.sh" "$TRANSCRIPT_PATH" 2>/dev/null || true)
-  LAST_USER_TURN_UUID=$(run_python -c "
-import json, sys
-uuid = ''
-with open(sys.argv[1], encoding='utf-8', errors='replace') as f:
-    for line in f:
-        try:
-            obj = json.loads(line)
-            if obj.get('type') != 'user' or obj.get('isMeta'):
-                continue
-            content = obj.get('message', {}).get('content')
-            if isinstance(content, str) and content.strip():
-                uuid = obj.get('uuid', '')
-                continue
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and block.get('type') == 'text' and block.get('text', '').strip():
-                        uuid = obj.get('uuid', '')
-                        break
-        except: pass
-print(uuid)
-" "$TRANSCRIPT_PATH" 2>/dev/null || true)
+  # Capture the completed turn and its user UUID from the same transcript read.
+  exchange=$(source "$SCRIPT_DIR/parse-transcript.sh" "$TRANSCRIPT_PATH" --for-stop <<<"$INPUT") || {
+    echo '[memsearch] Stop summary skipped: could not parse transcript.' >&2
+    echo '{}'
+    exit 0
+  }
 fi
-
+PARSED=$(_json_val "$exchange" text "")
+LAST_USER_TURN_UUID=$(_json_val "$exchange" turn "")
 if [ -z "$PARSED" ] || [ "$PARSED" = "(empty transcript)" ] || [ "$PARSED" = "(no user message found)" ] || [ "$PARSED" = "(empty turn)" ]; then
   echo '{}'
   exit 0
@@ -108,7 +85,7 @@ TODAY=$(date +%Y-%m-%d)
 NOW=$(date +%H:%M)
 MEMORY_FILE="$MEMORY_DIR/$TODAY.md"
 
-# Extract session ID and last user turn UUID for progressive disclosure anchors
+# Use the transcript filename as the session ID for progressive disclosure anchors
 SESSION_ID=$(basename "$TRANSCRIPT_PATH" .jsonl)
 
 # Load summarization prompt: user custom (via config) > plugin built-in template
