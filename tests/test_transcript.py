@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 # transcript.py was moved from memsearch core to the Claude Code plugin directory
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "claude-code"))
 
 from transcript import (
+    Turn,
     _extract_time,
     _strip_hook_tags,
     _summarize_tool_input,
@@ -75,6 +79,44 @@ def test_find_turn_context_supports_uuid_prefix() -> None:
 
     assert len(context) == 3
     assert idx == 1
+
+
+def test_find_turn_context_prefers_exact_match_and_rejects_reverse_prefix() -> None:
+    turns = [Turn(uuid=uid, timestamp="", role="user", content="") for uid in ("", "1", "120", "12", "12345678-aaaa")]
+
+    assert find_turn_context(turns, "12", context=0) == ([turns[3]], 0)
+    assert find_turn_context(turns, "13", context=0) == ([], -1)
+    assert find_turn_context(turns[2:4], "1", context=0) == ([], -1)
+    assert find_turn_context(turns, "12345678-bbbb", context=0) == ([], -1)
+    assert find_turn_context(turns, "", context=0) == ([], -1)
+
+
+def test_find_turn_context_exact_id_wins_over_ambiguous_prefix() -> None:
+    turns = [Turn(uuid=uid, timestamp="", role="user", content="") for uid in ("abcd-1", "abcd-2", "abcd")]
+    assert find_turn_context(turns, "abcd", context=0) == ([turns[-1]], 0)
+    with pytest.raises(ValueError, match="longer"):
+        find_turn_context(turns[:-1], "abcd")
+
+
+@pytest.mark.parametrize(("target", "error"), [("missing", "Turn not found"), ("abcd", "longer"), ("", "empty")])
+def test_standalone_transcript_rejects_unresolved_turns(tmp_path: Path, target: str, error: str) -> None:
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(
+        "".join(
+            json.dumps({"type": "user", "uuid": uid, "message": {"content": "unrelated text"}}) + "\n"
+            for uid in ("abcd-1", "abcd-2")
+        ),
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, "plugins/claude-code/transcript.py", str(transcript), "--turn", target, "--json-output"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert error in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 def test_helpers_format_and_summarize() -> None:

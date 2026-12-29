@@ -1650,7 +1650,7 @@ def skills_install(name: str, paths: tuple[str, ...]) -> None:
 
 @cli.command("transcript")
 @click.argument("path", type=click.Path())
-@click.option("--turn", "-t", default=None, help="Target turn/session id (prefix match); shows surrounding context.")
+@click.option("--turn", "-t", default=None, help="Turn ID or unique prefix. Numeric step IDs must match exactly.")
 @click.option("--context", "-c", default=3, type=int, help="Turns of context to show before/after --turn.")
 @click.option("--json-output", "-j", is_flag=True, help="Output as JSON.")
 @click.option("--for-summary", is_flag=True, hidden=True)
@@ -1678,7 +1678,10 @@ def transcript_cmd(path: str, turn: str | None, context: int, json_output: bool,
     if for_summary:
         click.echo(json.dumps(transcript_mod.last_exchange(turns), ensure_ascii=False))
         return
-    turns = transcript_mod.select_turns(turns, turn, context)
+    try:
+        turns = transcript_mod.select_turns(turns, turn, context)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from None
     if json_output:
         payload = [
             {

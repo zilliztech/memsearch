@@ -761,7 +761,7 @@ Parse a session transcript and display its conversation turns **with the tool ca
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `JSONL_PATH` | | *(required)* | Path to the JSONL transcript file |
-| `--turn` | `-t` | *(show all)* | Target turn UUID (prefix match supported) |
+| `--turn` | `-t` | *(show all)* | Turn ID or unique prefix. Numeric step IDs must match exactly. |
 | `--context` | `-c` | `3` | Number of turns to show before and after the target turn |
 | `--json-output` | `-j` | `false` | Output as JSON |
 
@@ -806,7 +806,7 @@ $ memsearch transcript ./transcripts/session-abc123.jsonl --json-output
 ### Notes
 
 - **Tool calls are the point.** Unlike the journal summaries, this includes the exact command for each tool call and (truncated) output — which is what makes a distilled skill accurate. See [Skills from Memory](home/skills-from-memory.md).
-- **UUID prefix matching.** The first 6-8 characters of a turn id are usually enough; some formats (e.g. Codex rollouts) have no per-turn id, in which case all turns are returned.
+- **Turn lookup.** An exact ID takes priority. For UUIDs, you can also use a unique prefix. Use the full number for numeric step IDs. If the ID is missing or the prefix matches multiple turns, the command exits with an error. Omit `--turn` to show all turns. Transcripts without per-turn IDs always show all turns.
 - **Unknown formats** exit with a non-zero status and a message, so a caller can fall back to reading the file directly.
 - **Three-level progressive disclosure workflow:** `search` (L1: chunk snippet) -> `expand` (L2: full section) -> `transcript` (L3: original conversation).
 

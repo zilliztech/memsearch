@@ -450,15 +450,35 @@ def parse_transcript(path: str | Path) -> list[Turn]:
 
 
 def select_turns(turns: list[Turn], turn_id: str | None, context: int) -> list[Turn]:
-    if not turn_id:
+    """Return context for an exact ID or unique prefix, or all turns for ID-less logs.
+
+    Raise ValueError if a requested turn cannot be resolved in a log with IDs.
+    """
+    if turn_id is None:
         return turns
-    for i, t in enumerate(turns):
-        if t.uuid == turn_id:
+    if not turn_id:
+        raise ValueError("Turn ID cannot be empty.")
+    for i, turn in enumerate(turns):
+        if turn.uuid == turn_id:
             return turns[max(0, i - context) : i + context + 1]
-    for i, t in enumerate(turns):
-        if t.uuid and (t.uuid.startswith(turn_id) or turn_id.startswith(t.uuid[:8])):
-            return turns[max(0, i - context) : i + context + 1]
-    return turns  # turn not found (e.g. format has no per-turn ids) → return all
+
+    # Numeric steps (Antigravity) require an exact match. A UUID prefix (Pi)
+    # may itself consist entirely of digits, so check the stored ID.
+    match = None
+    has_ids = False
+    for i, turn in enumerate(turns):
+        if not turn.uuid:
+            continue
+        has_ids = True
+        if not turn.uuid.isdigit() and turn.uuid.startswith(turn_id):
+            if match is not None:
+                raise ValueError(f"Ambiguous turn prefix {turn_id!r}. Use a longer ID.")
+            match = i
+    if not has_ids:
+        return turns
+    if match is None:
+        raise ValueError(f"Turn not found: {turn_id}")
+    return turns[max(0, match - context) : match + context + 1]
 
 
 def format_turns(turns: list[Turn]) -> str:

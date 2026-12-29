@@ -119,13 +119,22 @@ def find_turn_context(
 ) -> tuple[list[Turn], int]:
     """Find a turn by UUID and return surrounding context turns.
 
-    Returns (context_turns, target_index_in_result).
+    Returns (context_turns, target_index_in_result). Raises ValueError for an ambiguous prefix.
     """
+    if not target_uuid:
+        return [], -1
+
     target_idx = -1
     for i, turn in enumerate(turns):
-        if turn.uuid.startswith(target_uuid) or target_uuid.startswith(turn.uuid[:8]):
+        if turn.uuid == target_uuid:
             target_idx = i
             break
+    if target_idx == -1:
+        for i, turn in enumerate(turns):
+            if turn.uuid and not turn.uuid.isdigit() and turn.uuid.startswith(target_uuid):
+                if target_idx != -1:
+                    raise ValueError(f"Ambiguous turn prefix {target_uuid!r}. Use a longer ID.")
+                target_idx = i
 
     if target_idx == -1:
         return [], -1
@@ -229,15 +238,14 @@ def _summarize_tool_input(name: str, tool_input: dict) -> str:
 
 
 if __name__ == "__main__":
+    import argparse
     import sys
 
-    import argparse
-
-    parser = argparse.ArgumentParser(
-        description="View conversation turns from a Claude Code JSONL transcript."
-    )
+    parser = argparse.ArgumentParser(description="View conversation turns from a Claude Code JSONL transcript.")
     parser.add_argument("jsonl_path", help="Path to the JSONL transcript file.")
-    parser.add_argument("--turn", "-t", default=None, help="Target turn UUID (prefix match).")
+    parser.add_argument(
+        "--turn", "-t", default=None, help="Turn ID or unique prefix. Numeric step IDs must match exactly."
+    )
     parser.add_argument("--context", "-c", default=3, type=int, help="Number of turns before/after target.")
     parser.add_argument("--json-output", "-j", action="store_true", help="Output as JSON.")
     args = parser.parse_args()
@@ -247,11 +255,15 @@ if __name__ == "__main__":
         print("No conversation turns found.")
         sys.exit(0)
 
-    if args.turn:
-        context_turns, highlight = find_turn_context(turns, args.turn, context=args.context)
+    if args.turn is not None:
+        if not args.turn:
+            sys.exit("Turn ID cannot be empty.")
+        try:
+            context_turns, highlight = find_turn_context(turns, args.turn, context=args.context)
+        except ValueError as exc:
+            sys.exit(str(exc))
         if not context_turns:
-            print(f"Turn not found: {args.turn}", file=sys.stderr)
-            sys.exit(1)
+            sys.exit(f"Turn not found: {args.turn}")
         if args.json_output:
             print(json.dumps(turns_to_dicts(context_turns), indent=2, ensure_ascii=False))
         else:
