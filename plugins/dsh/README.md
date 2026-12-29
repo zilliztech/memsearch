@@ -245,7 +245,7 @@ through the DSH logger.
   composer (registered into the `conversation.input.dock` slot) lists skill
   candidates distilled into `.memsearch/skill-candidates/`. It is served by the
   plugin's browser half (`client.js`, declared through `dsh.client` in
-  `package.json`) and talks to the host through two JSON routes on the DSH web
+  `package.json`) and talks to the host through JSON routes on the DSH web
   server:
   - `GET /memsearch-dsh/skill-candidates?sessionId=<id>` — lists candidates
     (pending first) parsed from each candidate's `meta.json`.
@@ -265,11 +265,10 @@ through the DSH logger.
   browsing an old conversation — no live agent yet — still shows that
   conversation's project, not the boot directory), finally the process cwd.
   The panel therefore reflects the project of the session you are viewing on a
-  multi-project web surface. The routes are registered once the DSH web server
-  service becomes available (the memsearch plugin mounts in the base bundle
-  layer, before the web server starts; `apply` retries on a 1s unref'd timer).
-  Headless / TUI profiles have no browser: the `webServer` service never
-  appears, no routes are registered, and everything else is unchanged.
+  multi-project web surface. DSH authenticates panel requests. On hosts that
+  provide a caller identity, access is restricted to the owner. The plugin
+  registers routes when the web server becomes available and releases them
+  on unload. Headless and TUI profiles skip this step.
 
 ## Uninstall
 

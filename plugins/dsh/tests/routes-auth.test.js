@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { registerSkillReviewRoutes } from '../index.js'
+import { apply, registerSkillReviewRoutes } from '../index.js'
 
 function fixture(get) {
   const routes = []
@@ -75,4 +75,69 @@ test('routes resolve authentication on every request, including after late mount
       assert.equal(res.status, status, route.path)
     }
   }
+})
+
+test('host-authenticated routes require a live owner and never recheck credentials', async () => {
+  let checks = 0
+  const routes = fixture(() => {
+    checks++
+    return { requestRejection: () => undefined }
+  })
+  for (const route of routes) {
+    assert.equal(route.auth, 'required')
+    for (const [peer, status] of [
+      [{ principal: { kind: 'owner' } }, 405],
+      [{ principal: { kind: 'remote' } }, 403],
+      [{ principal: { kind: 'owner' }, signal: AbortSignal.abort() }, 401],
+      [{}, 403],
+      [null, 403],
+    ]) {
+      const res = response()
+      await route.handler({ method: 'DELETE', headers: {} }, res, peer)
+      assert.equal(res.status, status, route.path)
+    }
+  }
+  assert.equal(checks, 0)
+})
+
+test('route registration rolls back partial failures and releases only its own routes', () => {
+  const paths = fixture(() => undefined).map(route => route.path)
+  const occupied = paths[2]
+  const active = new Set([occupied])
+  const webServer = {
+    register({ path }) {
+      if (active.has(path)) throw new Error('duplicate route')
+      active.add(path)
+      return () => active.delete(path)
+    },
+  }
+  let onWebServer
+  apply({
+    logger: { warn() {}, debug() {} },
+    skills: { register() {}, registerProvider() {} },
+    on() {},
+    inject(dependencies, callback) {
+      assert.deepEqual(dependencies, ['webServer'])
+      onWebServer = callback
+    },
+  }, { captureEnabled: false })
+
+  // Supply the service after plugin startup, then replace its scope on reload.
+  const mount = () => {
+    let cleanup
+    onWebServer({ webServer, effect(start) { cleanup = start() } })
+    return cleanup
+  }
+  assert.throws(mount, /duplicate route/)
+  assert.deepEqual([...active], [occupied])
+  active.delete(occupied)
+  const dispose = mount()
+  assert.equal(active.size, 5)
+  dispose()
+  assert.equal(active.size, 0)
+  const disposeAgain = mount()
+  dispose()
+  assert.equal(active.size, 5)
+  disposeAgain()
+  assert.equal(active.size, 0)
 })
