@@ -564,7 +564,8 @@ def expand(
                 start_line,
                 heading_level,
             )
-            anchor_text = expanded
+            section_lines = all_lines[expanded_start - 1 : expanded_end]
+            anchor_text = _chunk_anchor_context(section_lines, start_line - expanded_start)
 
         # Paths may contain spaces. Pi can also emit an empty path before the closing delimiter.
         anchor_match = re.search(
@@ -611,7 +612,7 @@ def expand(
 
 
 def _chunk_anchor_context(window: list[str], offset: int) -> str:
-    """Keep neighboring turns visible in --lines without borrowing their transcript anchors."""
+    """Keep neighboring and nested turns visible without borrowing their transcript anchors."""
     if not 0 <= offset < len(window):
         return ""
     # The chunker starts a new section at every heading, regardless of depth.

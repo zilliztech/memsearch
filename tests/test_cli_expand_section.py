@@ -128,10 +128,11 @@ def test_extract_section_keeps_nested_children_but_excludes_peer() -> None:
     assert content == "## Parent\nintro\n### Child\ndetail"
 
 
-@pytest.mark.parametrize("heading", ["10:05", ""], ids=["turn", "preamble"])
+@pytest.mark.parametrize("heading", ["10:05", "Session 10:00", ""], ids=["turn", "parent", "preamble"])
 def test_expand_returns_the_chunks_own_section_and_anchor(monkeypatch, tmp_path, heading) -> None:
     intro = "Deployment notes for the staging cluster."
-    text = f"{intro}\n\n{DAILY_LOG}"
+    log = DAILY_LOG.replace("## Session 10:00\n\n", "## Session 10:00\nDeployment checklist.\n")
+    text = f"{intro}\n\n{log}"
     source = tmp_path / "2026-09-24.md"
     source.write_text(text, encoding="utf-8")
     chunk = next(c for c in chunk_markdown(text, str(source)) if c.heading == heading)
@@ -161,7 +162,10 @@ def test_expand_returns_the_chunks_own_section_and_anchor(monkeypatch, tmp_path,
 
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
-    if heading:
+    if heading == "Session 10:00":
+        assert data["content"] == log.rstrip("\n")
+        assert "anchor" not in data
+    elif heading:
         assert data["start_line"] == 9
         assert data["content"].startswith("### 10:05")
         assert data["anchor"]["turn"] == "t2"
