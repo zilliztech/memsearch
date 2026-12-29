@@ -1,0 +1,17 @@
+{
+  "displayName": "MemSearch Kimi 记忆捕获",
+  "shortDescription": "将 Kimi 生成的摘要保存到 MemSearch",
+  "longDescription": "让 Kimi 在主对话中生成有长期价值的摘要，再通过独立本地程序校验、去重、追加，并调用现有 MemSearch CLI 建立索引。",
+  "developerName": "memsearch contributors",
+  "tryPrompts": [
+    "记住这次确定的项目约定",
+    "查找之前保存的技术决策",
+    "总结本轮值得保留的项目进展"
+  ],
+  "skillOverrides": {
+    "memsearch-kimi-capture": {
+      "displayName": "MemSearch Kimi 记忆捕获",
+      "description": "将 Kimi 对话中的持久摘要捕获到 MemSearch"
+    }
+  }
+}
