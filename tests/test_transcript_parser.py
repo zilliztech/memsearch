@@ -44,6 +44,22 @@ def test_claude_format_extracts_tool_command_and_output(tmp_path: Path) -> None:
     assert "5 passed" in tc.output
 
 
+def test_claude_tool_with_structured_query_list(tmp_path: Path) -> None:
+    query = [{"term": "café", "limit": 2}, {"term": "tea"}]
+    call = {"type": "tool_use", "id": "t1", "name": "Search", "input": {"query": query}}
+    result = {"type": "tool_result", "tool_use_id": "t1", "content": "2 matches"}
+    p = _write(
+        tmp_path / "search.jsonl",
+        [
+            {"type": "assistant", "message": {"content": [call]}},
+            {"type": "user", "message": {"content": [result]}},
+        ],
+    )
+    tool = tr.parse_transcript(p)[0].tools[0]
+    assert json.loads(tool.command) == query
+    assert tool.output == "2 matches"
+
+
 def test_codex_rollout_extracts_function_call(tmp_path: Path) -> None:
     p = _write(
         tmp_path / "r.jsonl",
