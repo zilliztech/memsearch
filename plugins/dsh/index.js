@@ -510,14 +510,7 @@ function realPathWithin(root, candidate) {
   }
 }
 
-/**
- * Register the browser-facing skill-review JSON routes on the web server.
- *
- * The memsearch plugin mounts early (base bundle layer), before the DSH web
- * server service is provided, so this must be called with the service already
- * available — `apply` retries until it is (see the wait loop) and headless
- * profiles never see it, so no routes are registered there.
- */
+/** Mount the panel routes as a group and return their shared disposer. */
 function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
   const readJsonBody = (req) => new Promise((resolve) => {
     let body = ''
@@ -530,20 +523,29 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
     res.end(JSON.stringify(payload))
   }
-  const registerAuthenticatedRoute = (route) => webServer.register({
+  const rejectionFor = (req, peer) => {
+    // Newer DSH web servers check credentials and Host/Origin before dispatch.
+    // The panel can read project files and install skills, so require the owner.
+    if (peer !== undefined) {
+      if (peer?.signal?.aborted) return 401
+      return peer?.principal?.kind === 'owner' ? undefined : 403
+    }
+    // Older hosts pass only (req, res). Their connection can mount late.
+    try {
+      const connection = ctx.get('connection')
+      return typeof connection?.requestRejection === 'function'
+        ? connection.requestRejection({ headers: req.headers })
+        : 503
+    } catch {
+      return 503
+    }
+  }
+  const routes = []
+  const registerAuthenticatedRoute = (route) => routes.push({
     ...route,
-    handler: (req, res) => {
-      let rejection
-      try {
-        // The connection service mounts after this plugin. Resolve it for each
-        // request and reuse DSH's authentication and Host/Origin policy.
-        const connection = ctx.get('connection')
-        rejection = typeof connection?.requestRejection === 'function'
-          ? connection.requestRejection({ headers: req.headers })
-          : 503
-      } catch {
-        rejection = 503
-      }
+    auth: 'required',
+    handler: (req, res, peer) => {
+      const rejection = rejectionFor(req, peer)
       if (rejection !== undefined) {
         return sendJson(res, rejection, {
           error: rejection === 503 ? 'authentication unavailable' : 'request rejected',
@@ -749,6 +751,18 @@ function registerSkillReviewRoutes(ctx, webServer, memsearchCmd) {
       sendJson(res, 200, { path: abs, rel: relPath, name: basename(abs), ext, content })
     },
   })
+
+  const disposers = []
+  const dispose = () => {
+    while (disposers.length) disposers.pop()()
+  }
+  try {
+    for (const route of routes) disposers.push(webServer.register(route))
+  } catch (error) {
+    dispose()
+    throw error
+  }
+  return dispose
 }
 
 // ---------------------------------------------------------------------------
@@ -1407,27 +1421,11 @@ export function apply(ctx, config = {}) {
     }
   })
 
-  // --- Skill review panel: browser-facing JSON API (web only) ---
-  // The memsearch plugin mounts in the base bundle layer, before the DSH web
-  // server service exists. Retry until the service appears (web profile) or
-  // give up silently (headless / tui profiles never provide it). The retry
-  // timer is unref'd so it never keeps the process alive, and the routes are
-  // registered exactly once.
-  let skillReviewAttempted = false
-  const tryRegisterSkillReview = () => {
-    if (skillReviewAttempted) return
-    const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
-    if (webServer === undefined) return // not available yet; retry later
-    skillReviewAttempted = true
-    try {
-      registerSkillReviewRoutes(ctx, webServer, memsearchCmd)
-    } catch (error) {
-      ctx.logger.warn(`[memsearch] skill-review route registration failed: ${error.message}`)
-    }
-  }
-  tryRegisterSkillReview()
-  const skillReviewTimer = setInterval(tryRegisterSkillReview, 1000)
-  skillReviewTimer.unref?.()
+  // Only web profiles provide this service. Tie the routes to its lifetime
+  // so both plugin reloads and web server replacements release the old paths.
+  ctx.inject?.(['webServer'], (webCtx) => {
+    webCtx.effect(() => registerSkillReviewRoutes(ctx, webCtx.webServer, memsearchCmd))
+  })
 
   // Warm the index for this project once at startup (fire-and-forget).
   const bootMemoryDir = memoryDirFor(bootProjectDir)
