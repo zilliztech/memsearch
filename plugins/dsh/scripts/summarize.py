@@ -32,6 +32,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -127,15 +129,25 @@ def ensure_memsearch_importable(transcript: str = "") -> None:
     memsearch_bin = shutil.which("memsearch")
     if memsearch_bin:
         try:
-            first_line = Path(memsearch_bin).read_text(encoding="utf-8", errors="ignore").splitlines()[0]
+            with Path(memsearch_bin).open(encoding="utf-8", errors="ignore") as launcher:
+                first_line = launcher.readline()
             if first_line.startswith("#!"):
-                python_bin = first_line[2:].strip().split()[0]
-                if python_bin:
+                lexer = shlex.shlex(first_line[2:].strip(), posix=True)
+                lexer.whitespace_split = True
+                lexer.commenters = ""
+                if os.name == "nt":
+                    lexer.escape = ""
+                words = list(lexer)
+                if words and Path(words[0]).name == "env":
+                    words = words[1:]
+                    if words[:1] == ["-S"]:
+                        words = words[1:]
+                if words and re.fullmatch(r"(?:python|pypy)(?:\d+(?:\.\d+)*)?(?:\.exe)?", Path(words[0]).name):
                     _reexec(
-                        [python_bin, str(Path(__file__).resolve()), *sys.argv[1:]],
+                        [*words, str(Path(__file__).resolve()), *sys.argv[1:]],
                         reexec_env,
                     )
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError, ValueError):
             pass
 
     uv = shutil.which("uv")
