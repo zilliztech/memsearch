@@ -2,6 +2,11 @@
 
 The table compares the agent plugins maintained in the MemSearch repository. They capture conversations to Markdown, index them with Milvus, and recall them through semantic search.
 
+Need help beyond the feature matrix?
+- Start with [Getting Started](../getting-started.md) for the fastest working setup
+- Check the [FAQ](../faq.md) for common operational questions
+- Use [Troubleshooting](../troubleshooting.md) when indexing/search behavior looks wrong
+
 ---
 
 ## Comparison Table
