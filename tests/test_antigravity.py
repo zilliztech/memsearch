@@ -249,12 +249,16 @@ def test_native_response_validation_and_isolation(runtime, tmp_path, monkeypatch
         def communicate(self, **kwargs):
             return json.dumps({"status": "SUCCESS", "response": "- synthetic"}), "never summary"
 
+    for key in ("HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE", "HERDR_PANE_ID", "HERDR_ENV"):
+        monkeypatch.setenv(key, f"host-{key.lower()}")
     monkeypatch.setattr(agy_native.subprocess, "Popen", FakeProcess)
     assert agy_native.generate("test") == "- synthetic"
     command, kwargs = calls[0]
     assert command[command.index("--model") + 1] == "gemini-4-hydrogen-low"
     assert "--dangerously-skip-permissions" not in command
     assert kwargs["env"]["MEMSEARCH_AGY_HELPER"] == "1"
+    for key in ("HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE", "HERDR_PANE_ID", "HERDR_ENV"):
+        assert key not in kwargs["env"]
     assert kwargs["stdin"] == subprocess.DEVNULL
     monkeypatch.setattr(FakeProcess, "communicate", lambda *_a, **_kw: ('{"status":"ERROR","response":"fake"}', ""))
     with pytest.raises(RuntimeError, match="SUCCESS"):
