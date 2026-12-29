@@ -489,6 +489,14 @@ uv add "memsearch[onnx]"
 
 </details>
 
+> **Agent plugin helper scripts:** the agent plugins run a maintenance runner at session end
+> inside their own Python 3. It imports your installed `memsearch` directly; if that fails, set
+> `MEMSEARCH_PYTHON` to the Python executable of the environment containing MemSearch. As a last
+> resort the runner bootstraps a temporary `uv run --with memsearch[onnx]` environment, and only
+> when a maintenance task is actually due — set `MEMSEARCH_MAINTENANCE_UV_FALLBACK=0` to disable
+> that unpinned bootstrap entirely (for example behind a minimum-release-age policy or a locked
+> install).
+
 ### 🐍 Python API — Give Your Agent Memory
 
 The Python API defaults to OpenAI (`OPENAI_API_KEY`). For local embeddings, pass `embedding_provider="onnx"`.

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -98,6 +100,358 @@ def test_runner_reports_failed_bootstrap_without_restarting_again(monkeypatch) -
     monkeypatch.setenv("MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP", "1")
     with pytest.raises(runner.MemSearchPythonError, match="MEMSEARCH_PYTHON"):
         runner.ensure_memsearch_importable()
+
+
+def _isolate_maintenance_env(tmp_path: Path, monkeypatch) -> Path:
+    """Point HOME at a fresh dir and clear interpreter-fallback env knobs."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for name in (
+        "MEMSEARCH_DIR",
+        "MEMSEARCH_PYTHON",
+        "MEMSEARCH_MAINTENANCE_UV_BOOTSTRAP",
+        "MEMSEARCH_MAINTENANCE_UV_FALLBACK",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    return home
+
+
+def _write_global_config(home: Path, text: str) -> None:
+    config_dir = home / ".memsearch"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "config.toml").write_text(text, encoding="utf-8")
+
+
+def _gate_digest(input_dir: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(input_dir.rglob("*.md")):
+        digest.update(str(path.relative_to(input_dir)).encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return f"sha256:{digest.hexdigest()}"
+
+
+def _forbid_fallback(runner, monkeypatch) -> None:
+    monkeypatch.setattr(runner.shutil, "which", lambda name: pytest.fail(f"unexpected lookup: {name}"))
+    monkeypatch.setattr(runner, "_reexec", lambda argv, env: pytest.fail("unexpected re-exec"))
+
+
+def test_runner_skips_fallback_when_no_maintenance_task_enabled(tmp_path: Path, monkeypatch) -> None:
+    _isolate_maintenance_env(tmp_path, monkeypatch)
+    runner = _load_runner()
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    _forbid_fallback(runner, monkeypatch)
+
+    with pytest.raises(SystemExit) as excinfo:
+        runner.ensure_memsearch_importable(tmp_path / "entry.py", platform="claude-code", project_dir=tmp_path)
+
+    assert excinfo.value.code == 0
+
+
+def test_runner_reaches_fallback_when_task_due(tmp_path: Path, monkeypatch) -> None:
+    home = _isolate_maintenance_env(tmp_path, monkeypatch)
+    _write_global_config(home, "[plugins.claude-code.project_review]\nenabled = true\n")
+    runner = _load_runner()
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    cli = tmp_path / "memsearch"
+    cli.write_text("#!/bin/bash\n", encoding="utf-8")
+    python_bin = tmp_path / "bin" / "python"
+    python_bin.parent.mkdir(parents=True)
+    python_bin.write_text("", encoding="utf-8")
+    paths = {"memsearch": str(cli), "uv": "/usr/bin/uv"}
+    monkeypatch.setattr(runner.shutil, "which", lambda name: paths.get(name))
+    started: list[list[str]] = []
+    monkeypatch.setattr(
+        runner, "_reexec", lambda argv, env: started.append(argv) or (_ for _ in ()).throw(SystemExit(0))
+    )
+    monkeypatch.setenv("MEMSEARCH_PYTHON", str(python_bin))
+
+    with pytest.raises(SystemExit):
+        runner.ensure_memsearch_importable(tmp_path / "entry.py", platform="claude-code", project_dir=tmp_path)
+
+    assert started and started[0][:2] == [str(python_bin), str(tmp_path / "entry.py")]
+
+
+def test_runner_skips_fallback_when_task_not_due(tmp_path: Path, monkeypatch) -> None:
+    home = _isolate_maintenance_env(tmp_path, monkeypatch)
+    _write_global_config(home, "[plugins.claude-code.project_review]\nenabled = true\n")
+    mem_root = tmp_path / ".memsearch"
+    (mem_root / "memory").mkdir(parents=True)
+    (mem_root / "memory" / "2026-01-01.md").write_text("# journal\n", encoding="utf-8")
+    state = {
+        "claude-code.project_review": {
+            "last_input_digest": _gate_digest(mem_root / "memory"),
+            "last_success_at": datetime.now(timezone.utc).isoformat(),
+        }
+    }
+    (mem_root / ".maintenance-state.json").write_text(json.dumps(state), encoding="utf-8")
+    runner = _load_runner()
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    _forbid_fallback(runner, monkeypatch)
+
+    with pytest.raises(SystemExit) as excinfo:
+        runner.ensure_memsearch_importable(
+            tmp_path / "entry.py", platform="claude-code", project_dir=tmp_path, memsearch_dir=str(mem_root)
+        )
+
+    assert excinfo.value.code == 0
+
+
+def test_runner_force_bypasses_the_due_gate(tmp_path: Path, monkeypatch) -> None:
+    home = _isolate_maintenance_env(tmp_path, monkeypatch)
+    _write_global_config(home, "[plugins.claude-code.project_review]\nenabled = true\n")
+    mem_root = tmp_path / ".memsearch"
+    (mem_root / "memory").mkdir(parents=True)
+    state = {
+        "claude-code.project_review": {
+            "last_input_digest": _gate_digest(mem_root / "memory"),
+            "last_success_at": datetime.now(timezone.utc).isoformat(),
+        }
+    }
+    (mem_root / ".maintenance-state.json").write_text(json.dumps(state), encoding="utf-8")
+    runner = _load_runner()
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    cli = tmp_path / "memsearch"
+    cli.write_text("#!/bin/bash\n", encoding="utf-8")
+    paths = {"memsearch": str(cli), "uv": "/usr/bin/uv"}
+    monkeypatch.setattr(runner.shutil, "which", lambda name: paths.get(name))
+    started: list[list[str]] = []
+    monkeypatch.setattr(
+        runner, "_reexec", lambda argv, env: started.append(argv) or (_ for _ in ()).throw(SystemExit(0))
+    )
+
+    with pytest.raises(SystemExit):
+        runner.ensure_memsearch_importable(
+            tmp_path / "entry.py",
+            platform="claude-code",
+            project_dir=tmp_path,
+            memsearch_dir=str(mem_root),
+            force=True,
+        )
+
+    assert started and started[0][0] == "/usr/bin/uv"
+    assert "--with" in started[0]
+
+
+def test_runner_reaches_fallback_when_state_is_unreadable(tmp_path: Path, monkeypatch) -> None:
+    home = _isolate_maintenance_env(tmp_path, monkeypatch)
+    _write_global_config(home, "[plugins.claude-code.project_review]\nenabled = true\n")
+    mem_root = tmp_path / ".memsearch"
+    mem_root.mkdir(parents=True)
+    (mem_root / ".maintenance-state.json").write_text("{not json", encoding="utf-8")
+    runner = _load_runner()
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    cli = tmp_path / "memsearch"
+    cli.write_text("#!/bin/bash\n", encoding="utf-8")
+    python_bin = tmp_path / "bin" / "python"
+    python_bin.parent.mkdir(parents=True)
+    python_bin.write_text("", encoding="utf-8")
+    paths = {"memsearch": str(cli), "uv": "/usr/bin/uv"}
+    monkeypatch.setattr(runner.shutil, "which", lambda name: paths.get(name))
+    started: list[list[str]] = []
+    monkeypatch.setattr(
+        runner, "_reexec", lambda argv, env: started.append(argv) or (_ for _ in ()).throw(SystemExit(0))
+    )
+    monkeypatch.setenv("MEMSEARCH_PYTHON", str(python_bin))
+
+    with pytest.raises(SystemExit):
+        runner.ensure_memsearch_importable(
+            tmp_path / "entry.py", platform="claude-code", project_dir=tmp_path, memsearch_dir=str(mem_root)
+        )
+
+    assert started and started[0][:2] == [str(python_bin), str(tmp_path / "entry.py")]
+
+
+def test_runner_project_config_cannot_enable_plugin_task(tmp_path: Path, monkeypatch) -> None:
+    """resolve_config drops every [plugins.*] table from .memsearch.toml — the gate must too."""
+    _isolate_maintenance_env(tmp_path, monkeypatch)
+    (tmp_path / ".memsearch.toml").write_text("[plugins.pi.user_profile]\nenabled = true\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    runner = _load_runner()
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    _forbid_fallback(runner, monkeypatch)
+
+    with pytest.raises(SystemExit) as excinfo:
+        runner.ensure_memsearch_importable(tmp_path / "entry.py", platform="pi", project_dir=tmp_path)
+
+    assert excinfo.value.code == 0
+
+
+@pytest.mark.parametrize(
+    "project_table",
+    [
+        "[plugins.pi.user_profile]\nenabled = false\n",
+        "[plugins.pi.user_profile]\nmin_interval_hours = 2147483647\n",
+    ],
+)
+def test_runner_global_plugin_config_ignores_project_table(tmp_path: Path, monkeypatch, project_table: str) -> None:
+    """Global [plugins.*] stays authoritative: filtered project tables cannot mute a due task."""
+    home = _isolate_maintenance_env(tmp_path, monkeypatch)
+    _write_global_config(home, "[plugins.pi.user_profile]\nenabled = true\n")
+    (tmp_path / ".memsearch.toml").write_text(project_table, encoding="utf-8")
+    mem_root = tmp_path / ".memsearch"
+    mem_root.mkdir(parents=True)
+    if "min_interval_hours" in project_table:
+        # Run 48h ago under the global 24h interval: due. A gate that merged
+        # the project interval would call it not due and skip silently.
+        state = {
+            "pi.user_profile": {
+                "last_input_digest": "sha256:" + "0" * 64,
+                "last_success_at": (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat(),
+            }
+        }
+        (mem_root / ".maintenance-state.json").write_text(json.dumps(state), encoding="utf-8")
+    runner = _load_runner()
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    cli = tmp_path / "memsearch"
+    cli.write_text("#!/bin/bash\n", encoding="utf-8")
+    python_bin = tmp_path / "bin" / "python"
+    python_bin.parent.mkdir(parents=True)
+    python_bin.write_text("", encoding="utf-8")
+    paths = {"memsearch": str(cli), "uv": "/usr/bin/uv"}
+    monkeypatch.setattr(runner.shutil, "which", lambda name: paths.get(name))
+    started: list[list[str]] = []
+    monkeypatch.setattr(
+        runner, "_reexec", lambda argv, env: started.append(argv) or (_ for _ in ()).throw(SystemExit(0))
+    )
+    monkeypatch.setenv("MEMSEARCH_PYTHON", str(python_bin))
+
+    with pytest.raises(SystemExit):
+        runner.ensure_memsearch_importable(tmp_path / "entry.py", platform="pi", project_dir=tmp_path)
+
+    assert started and started[0][:2] == [str(python_bin), str(tmp_path / "entry.py")]
+
+
+@pytest.mark.parametrize(
+    ("input_dir_line", "env_mode"),
+    [
+        pytest.param('input_dir = "env:PI_MEMORY_DIR"', "populated", id="env-ref-resolves-to-changed-input"),
+        pytest.param('input_dir = "env:PI_MEMORY_DIR"', "unset", id="env-ref-unset"),
+        pytest.param('input_dir = "env:PI_MEMORY_DIR"', "empty", id="env-ref-resolves-to-empty"),
+        pytest.param('input_dir = ""', "unset", id="empty-string-value"),
+        pytest.param("input_dir = 4212", "unset", id="non-string-value"),
+    ],
+)
+def test_runner_reaches_fallback_on_ambiguous_input_dir(
+    tmp_path: Path, monkeypatch, input_dir_line: str, env_mode: str
+) -> None:
+    """Env refs and non-string shapes must not read as "digest unchanged".
+
+    The empty-resolution cases cover a parity gap: ``resolve_env_ref`` may
+    return an empty string, and the real chain then falls back to
+    ``mem_root / memory`` — the pre-check must not silently digest the
+    project directory instead.
+    """
+    home = _isolate_maintenance_env(tmp_path, monkeypatch)
+    _write_global_config(home, f"[plugins.pi.user_profile]\nenabled = true\n{input_dir_line}\n")
+    # The project directory stays free of *.md: a gate that digests the wrong
+    # path then computes "sha256:empty" and would wrongly call the task not due.
+    project = tmp_path / "repo"
+    project.mkdir()
+    mem_root = tmp_path / ".memsearch"
+    memory = mem_root / "memory"
+    memory.mkdir(parents=True)
+    (memory / "journal.md").write_text("# journal\n", encoding="utf-8")
+    # The last run recorded the empty-directory digest; its timestamp sits
+    # inside the global 24h interval, so only digesting a CHANGED input
+    # directory (or flagging the ambiguity) may reach the fallback.
+    state = {
+        "pi.user_profile": {
+            "last_input_digest": "sha256:empty",
+            "last_success_at": (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat(),
+        }
+    }
+    (mem_root / ".maintenance-state.json").write_text(json.dumps(state), encoding="utf-8")
+    if env_mode == "populated":
+        pi_memory = tmp_path / "pi-memory"
+        pi_memory.mkdir()
+        (pi_memory / "notes.md").write_text("# notes\n", encoding="utf-8")
+        monkeypatch.setenv("PI_MEMORY_DIR", str(pi_memory))
+    elif env_mode == "empty":
+        monkeypatch.setenv("PI_MEMORY_DIR", "")
+    else:
+        monkeypatch.delenv("PI_MEMORY_DIR", raising=False)
+    runner = _load_runner()
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    cli = tmp_path / "memsearch"
+    cli.write_text("#!/bin/bash\n", encoding="utf-8")
+    python_bin = tmp_path / "bin" / "python"
+    python_bin.parent.mkdir(parents=True)
+    python_bin.write_text("", encoding="utf-8")
+    paths = {"memsearch": str(cli), "uv": "/usr/bin/uv"}
+    monkeypatch.setattr(runner.shutil, "which", lambda name: paths.get(name))
+    started: list[list[str]] = []
+    monkeypatch.setattr(
+        runner, "_reexec", lambda argv, env: started.append(argv) or (_ for _ in ()).throw(SystemExit(0))
+    )
+    monkeypatch.setenv("MEMSEARCH_PYTHON", str(python_bin))
+
+    with pytest.raises(SystemExit):
+        runner.ensure_memsearch_importable(
+            tmp_path / "entry.py", platform="pi", project_dir=project, memsearch_dir=str(mem_root)
+        )
+
+    assert started and started[0][:2] == [str(python_bin), str(tmp_path / "entry.py")]
+
+
+def test_precheck_task_due_survives_naive_timestamp() -> None:
+    """A naive ISO timestamp must keep the fallback, not crash the gate."""
+    runner = _load_runner()
+    assert runner._precheck_task_due(
+        {"last_input_digest": "sha256:other", "last_success_at": "2026-01-01T00:00:00"},
+        "sha256:different",
+        24,
+    )
+
+
+def test_runner_uv_fallback_can_be_disabled(tmp_path: Path, monkeypatch) -> None:
+    home = _isolate_maintenance_env(tmp_path, monkeypatch)
+    _write_global_config(home, "[plugins.claude-code.project_review]\nenabled = true\n")
+    runner = _load_runner()
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    cli = tmp_path / "memsearch"
+    cli.write_text("#!/bin/bash\n", encoding="utf-8")
+    paths = {"memsearch": str(cli), "uv": "/usr/bin/uv"}
+    monkeypatch.setattr(runner.shutil, "which", lambda name: paths.get(name))
+
+    def forbid_reexec(argv, env):
+        pytest.fail("unexpected re-exec")
+
+    monkeypatch.setattr(runner, "_reexec", forbid_reexec)
+    monkeypatch.setenv("MEMSEARCH_MAINTENANCE_UV_FALLBACK", "0")
+
+    with pytest.raises(runner.MemSearchPythonError, match="MEMSEARCH_PYTHON"):
+        runner.ensure_memsearch_importable(tmp_path / "entry.py", platform="claude-code", project_dir=tmp_path)
+
+
+def test_runner_gate_is_inert_without_platform_argument(tmp_path: Path, monkeypatch) -> None:
+    _isolate_maintenance_env(tmp_path, monkeypatch)
+    runner = _load_runner()
+    monkeypatch.setitem(sys.modules, "memsearch", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    paths = {"memsearch": None, "uv": "/usr/bin/uv"}
+    monkeypatch.setattr(runner.shutil, "which", lambda name: paths.get(name))
+    started: list[list[str]] = []
+    monkeypatch.setattr(
+        runner, "_reexec", lambda argv, env: started.append(argv) or (_ for _ in ()).throw(SystemExit(0))
+    )
+
+    with pytest.raises(SystemExit):
+        runner.ensure_memsearch_importable(tmp_path / "entry.py")
+
+    assert started and started[0][0] == "/usr/bin/uv"
 
 
 def test_reexec_keeps_stdin_connected_to_the_child() -> None:

@@ -482,6 +482,12 @@ The plugin is built entirely on the [`memsearch`](../README.md) CLI — every ho
 
 For the full CLI reference, see the [CLI Reference docs](https://zilliztech.github.io/memsearch/cli/).
 
+The SessionEnd maintenance runner imports the installed CLI inside the plugin helper's own Python 3.
+If that Python cannot import `memsearch`, set `MEMSEARCH_PYTHON` to the Python executable in the
+environment containing MemSearch (for example a pipx or `uv tool` environment). The runner only
+reaches its last-resort `uv run --with memsearch[onnx]` bootstrap when a maintenance task is due;
+set `MEMSEARCH_MAINTENANCE_UV_FALLBACK=0` to disable that unpinned bootstrap.
+
 ---
 
 ## Development Mode

@@ -116,10 +116,22 @@ if [ "$PLUGIN_PLATFORM" = claude-code ] && [ -n "$VERSION" ]; then
       UPGRADE_CMD="uv tool upgrade memsearch"
     elif [[ "$_MS_REAL" == *"/pipx/venvs/memsearch/"* ]] || { command -v pipx &>/dev/null && pipx list 2>/dev/null | grep -Eq "package memsearch([ ,]|$)"; }; then
       UPGRADE_CMD="pipx upgrade memsearch"
-    else
+    elif command -v uv &>/dev/null && uv tool list 2>/dev/null | grep -Eq '^memsearch( |$)'; then
+      # uv tool proxies are native executables, not symlinks into uv/tools,
+      # and "uv tool list" prints "memsearch vX.Y.Z", so match the name row.
+      UPGRADE_CMD="uv tool upgrade memsearch"
+    elif [ -n "$_MS_BIN" ] && [ "$(head -c 2 "$_MS_BIN" 2>/dev/null)" = "#!" ] && head -n 1 "$_MS_BIN" 2>/dev/null | grep -q "python"; then
       UPGRADE_CMD="pip install --upgrade memsearch"
+    else
+      # Wrapped or locked installs (custom launchers, pinned environments) have
+      # no reliable one-liner; do not guess pip.
+      UPGRADE_CMD=""
     fi
-    UPDATE_HINT=" | UPDATE: v${LATEST} available — run: ${UPGRADE_CMD}"
+    if [ -n "$UPGRADE_CMD" ]; then
+      UPDATE_HINT=" | UPDATE: v${LATEST} available — run: ${UPGRADE_CMD}"
+    else
+      UPDATE_HINT=" | UPDATE: v${LATEST} available — upgrade with your memsearch install method"
+    fi
   fi
 fi
 

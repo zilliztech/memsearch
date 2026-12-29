@@ -646,6 +646,72 @@ echo '{"info":{"version":"0.4.13"}}'
     assert "uv tool install -U 'memsearch[onnx]'" not in status
 
 
+def test_claude_session_start_suggests_uv_tool_upgrade_for_native_proxy(tmp_path: Path) -> None:
+    """A uv tool proxy looks like a native binary; the "uv tool list" name row must match it."""
+    script = Path("plugins/claude-code/hooks/session-start.sh")
+    home = tmp_path / "home"
+    fake_bin = tmp_path / "bin"
+    memsearch_dir = tmp_path / ".memsearch"
+    home.mkdir()
+    fake_bin.mkdir()
+    (home / ".memsearch").mkdir()
+    (home / ".memsearch" / "config.toml").write_text("", encoding="utf-8")
+    (home / ".memsearch" / ".pypi-latest").write_text("0.4.30", encoding="utf-8")
+
+    # No shebang and no uv/tools path: the proxy reads as a native binary, so
+    # only the "uv tool list" probe can classify this install.
+    fake_memsearch = fake_bin / "memsearch"
+    fake_memsearch.write_text(
+        """# native uv-tool proxy stub (first two bytes are not a shebang)
+if [ "$1" = "config" ] && [ "$2" = "list" ]; then
+  echo '{"embedding":{"provider":"onnx","model":"","api_key":""},"milvus":{"uri":"~/.memsearch/milvus.db"}}'
+  exit 0
+fi
+case "$1" in
+  --version) echo "memsearch, version 0.4.29" ;;
+  *) exit 0 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake_memsearch.chmod(0o755)
+
+    fake_uv = fake_bin / "uv"
+    fake_uv.write_text(
+        """#!/usr/bin/env bash
+if [ "$1" = "tool" ] && [ "$2" = "list" ]; then
+  printf 'memsearch v0.4.29\\n- memsearch\\n'
+  exit 0
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "CLAUDE_PROJECT_DIR": str(tmp_path),
+        "MEMSEARCH_DIR": str(memsearch_dir),
+        "MEMSEARCH_NO_WATCH": "1",
+    }
+
+    result = subprocess.run(
+        ["bash", str(script)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+
+    status = json.loads(result.stdout)["systemMessage"]
+    assert "UPDATE: v0.4.30 available" in status
+    assert "uv tool upgrade memsearch" in status
+    assert "pip install --upgrade memsearch" not in status
+
+
 def test_claude_session_start_reads_resolved_config_once(tmp_path: Path) -> None:
     script = Path("plugins/claude-code/hooks/session-start.sh")
     home = tmp_path / "home"
