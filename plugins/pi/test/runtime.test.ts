@@ -224,6 +224,56 @@ test("index and watch pass --default-collection so an explicit collection wins",
   }
 });
 
+function indexFixture(t: test.TestContext, minIntervalMs = 0) {
+  const dir = mkdtempSync(join(tmpdir(), "memsearch-index-"));
+  const command = [process.execPath, "-e", 'require("node:fs").appendFileSync("passes", "x")'] as const;
+  const scheduler = new IndexScheduler(command, dir, "ms_test", dir, [], { debounceMs: 60_000, minIntervalMs });
+  t.after(() => {
+    scheduler.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { scheduler, passes: () => readFileSync(join(dir, "passes")).length };
+}
+
+test("flush waits for one trailing index when a capture arrives during a pass", async t => {
+  const { scheduler, passes } = indexFixture(t);
+  const first = scheduler.flush();
+  scheduler.request();
+  scheduler.request();
+  await Promise.all([first, scheduler.flush(), scheduler.flush()]);
+  scheduler.stop(); // session_shutdown stops the scheduler immediately after flushing.
+  assert.equal(passes(), 2);
+});
+
+test("flush waits for a pending capture during the minimum interval", async t => {
+  // Keep the interval open regardless of the child process startup time.
+  t.mock.method(Date, "now", () => 1_000);
+  const { scheduler, passes } = indexFixture(t, 20);
+  await scheduler.flush();
+  scheduler.request();
+  const pending = scheduler.flush();
+  scheduler.request();
+  await Promise.all([pending, scheduler.flush()]);
+  assert.equal(passes(), 2);
+});
+
+test("a read with no pending capture can use the recent index", async t => {
+  const { scheduler, passes } = indexFixture(t, 60_000);
+  await scheduler.flush();
+  await scheduler.flush();
+  assert.equal(passes(), 1);
+});
+
+test("stop cancels an index waiting for the minimum interval", async t => {
+  const { scheduler, passes } = indexFixture(t, 60_000);
+  await scheduler.flush();
+  scheduler.request();
+  const pending = scheduler.flush();
+  scheduler.stop();
+  await pending;
+  assert.equal(passes(), 1);
+});
+
 test("diagnostic logs use the local clock, not UTC", () => {
   const previous = process.env.TZ;
   process.env.TZ = "Asia/Shanghai";

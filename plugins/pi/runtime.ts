@@ -5,6 +5,7 @@ import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_proces
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export type Command = readonly [string, ...string[]];
 
@@ -420,7 +421,7 @@ export class IndexScheduler {
   private running: Promise<void> | undefined;
   private queued = false;
   private lastStart = 0;
-  private stopped = false;
+  private readonly shutdown = new AbortController();
 
   private readonly command: Command | undefined;
   private readonly cwd: string;
@@ -447,58 +448,64 @@ export class IndexScheduler {
 
   /** Ask for a refresh; returns immediately. */
   request(): void {
-    if (this.stopped) return;
-    if (this.running) {
-      this.queued = true;
-      return;
-    }
+    if (this.shutdown.signal.aborted) return;
+    this.queued = true;
+    if (!this.running) this.schedule(Math.max(this.config.debounceMs, this.remainingInterval()));
+  }
+
+  private remainingInterval(): number {
+    return this.config.minIntervalMs - (Date.now() - this.lastStart);
+  }
+
+  private schedule(ms: number): void {
     this.timer ??= setTimeout(() => {
       this.timer = undefined;
       void this.flush();
-    }, Math.max(0, this.config.debounceMs));
+    }, ms);
     this.timer.unref?.();
   }
 
-  /** Run one refresh now, waiting for any in-flight run first. */
+  /** Wait for a pass that covers the writes requested before this call. */
   async flush(): Promise<void> {
+    if (!this.command || this.shutdown.signal.aborted) return;
+    if (this.running) {
+      if (!this.queued) return this.running;
+      await this.running;
+      // Another caller may already have started the trailing pass.
+      if (this.running || !this.queued || this.shutdown.signal.aborted) return this.running;
+    }
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
-    if (!this.command || this.stopped) return;
-    if (this.running) {
-      this.queued = true;
-      await this.running;
+    const wait = this.remainingInterval();
+    if (wait > 0 && !this.queued) {
+      // A read with no pending writes can still use the recent index.
+      this.schedule(wait);
       return;
     }
-    const wait = this.config.minIntervalMs - (Date.now() - this.lastStart);
-    if (wait > 0) {
-      this.timer ??= setTimeout(() => {
-        this.timer = undefined;
-        void this.flush();
-      }, wait);
-      this.timer.unref?.();
-      return;
-    }
-    this.lastStart = Date.now();
-    this.running = (async () => {
-      try {
-        await run(this.command!, ["index", this.memoryDir, "--default-collection", this.collection, ...this.embedding], this.cwd, undefined, INDEX_TIMEOUT_MS);
-      } catch (error) {
-        logPi(`index failed: ${(error as Error).message}`);
-      } finally {
-        this.running = undefined;
-      }
-    })();
+    this.running = this.index(this.command, wait);
     await this.running;
-    if (this.queued) {
+    this.running = undefined;
+    if (this.queued) this.request();
+  }
+
+  private async index(command: Command, wait: number): Promise<void> {
+    const { signal } = this.shutdown;
+    try {
+      if (wait > 0) await delay(wait, undefined, { signal });
+      if (signal.aborted) return;
+      // Writes during the cooldown are covered by this pass.
       this.queued = false;
-      this.request();
+      this.lastStart = Date.now();
+      await run(command, ["index", this.memoryDir, "--default-collection", this.collection, ...this.embedding], this.cwd, undefined, INDEX_TIMEOUT_MS);
+    } catch (error) {
+      if (!signal.aborted) logPi(`index failed: ${(error as Error).message}`);
     }
   }
 
   stop(): void {
-    this.stopped = true;
+    this.shutdown.abort();
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
   }
