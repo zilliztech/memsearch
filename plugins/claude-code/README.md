@@ -148,7 +148,7 @@ stateDiagram-v2
 |------|------|-------|---------|-------------|
 | **SessionStart** | command | no | 10s | Start the Server `memsearch watch` singleton or a Lite one-shot index, inject recent daily logs as cold-start context via `additionalContext`, display config and index status in `systemMessage` |
 | **UserPromptSubmit** | command | no | 15s | Capability hint: returns "[memsearch] Recall available if needed" as `systemMessage` (visible to you) and as `additionalContext` (visible to Claude); skip if < 10 chars. No search — recall is handled by the memory-recall skill |
-| **Stop** | command | **yes** | 120s | Extract and summarize the last turn, lazily create its session heading, append the summary with session/turn anchors to the daily `.md`; index immediately only for Server |
+| **Stop** | command | **yes** | 120s | Extract and summarize the completed turn, lazily create its session heading, append the summary with session/turn anchors to the daily `.md`; index immediately only for Server |
 | **SessionEnd** | command | **yes** | 10s | Asynchronously stop the Server watcher and clean up plugin-owned background indexes, including a running Lite one-shot |
 
 ### What Each Hook Does
@@ -180,8 +180,8 @@ The actual memory retrieval is handled by the **[memory-recall skill](#how-the-s
 Fires after Claude finishes each response. Runs **asynchronously** so it does not block the user. This hook:
 
 1. **Guards against recursion.** Checks `stop_hook_active` to prevent infinite loops (since the hook itself calls `claude -p`).
-2. **Validates the transcript.** Skips if the transcript file is missing or has fewer than 3 lines.
-3. **Extracts the last turn.** Calls `parse-transcript.sh` (Python3 inline, no `jq` dependency), which finds the last real user message and extracts User/Assistant text from there to EOF. Skips progress, `file-history-snapshot`, system, thinking blocks, raw tool calls, and raw tool results. Formats output with clear role labels (`[User]`, `[Claude Code]`) so the summarizer works from a clean third-party transcript while still allowing the assistant's text to mention important files, searches, findings, and tests.
+2. **Locates the completed turn.** When available, the Stop event’s `prompt_id` identifies the user message in the transcript. The hook uses that message’s UUID for the memory anchor. If it cannot identify a usable turn, it logs the reason to stderr and skips the summary.
+3. **Collects the conversation text.** `parse-transcript.sh` keeps the user’s question and Claude’s replies, skipping injected instructions, task notifications, thinking blocks, and tool calls and results. If the transcript is still being written, the hook fills in the final reply from `last_assistant_message`.
 4. **Summarizes with Haiku.** Pipes a prompt containing the summary instructions and parsed turn to `CLAUDECODE= claude -p --model haiku --no-session-persistence`. To override only this plugin's native summarize model, set `plugins.claude-code.summarize.model`; empty or unset keeps the Haiku default. To use a memsearch-managed API provider instead, define `[llm.providers.<name>]` and set `plugins.claude-code.summarize.provider` to that name. Summarizer failures write only a short diagnostic marker; the transcript remains available through the progressive-disclosure anchor without copying its content into memory.
 5. **Appends to the daily log.** On the first content-bearing Stop for a session, creates the daily file if needed and writes `## Session HH:MM`. Every captured turn gets a `### HH:MM` sub-heading with an HTML comment anchor containing the session ID, turn UUID, and transcript path. Later Stops in the same session reuse its existing session heading. With Milvus Server, the hook then runs `memsearch index` for immediate indexing. Milvus Lite relies on the one-shot index started by SessionStart so a slow index is not restarted after every turn.
 
@@ -455,8 +455,8 @@ plugins/claude-code/
 │   ├── common.sh                # Shared setup: env, PATH, memsearch detection, watch management
 │   ├── session-start.sh         # Start Server watch or Lite one-shot + inject context
 │   ├── user-prompt-submit.sh    # Capability hint ("[memsearch] Recall available if needed")
-│   ├── stop.sh                  # Extract last turn → summarize → lazily create heading → append to daily .md
-│   ├── parse-transcript.sh      # Extract last turn from JSONL, format with role labels (Python3, no jq)
+│   ├── stop.sh                  # Extract completed turn → summarize → lazily create heading → append to daily .md
+│   ├── parse-transcript.sh      # Match the completed turn and format role-labeled text
 │   └── session-end.sh           # Async watcher and owned-index cleanup
 └── skills/
     └── memory-recall/
@@ -792,7 +792,7 @@ if [ -f "$today" ]; then tail -20 "$today"; else echo "No summaries captured tod
 SessionStart does not create a daily file. If no content-bearing Stop has completed, today's journal will not exist. This is normal for short or empty sessions. If you expected a summary, check these early-exit conditions:
 
 - The embedding provider requires an API key and neither the environment nor memsearch config supplies it.
-- The transcript is missing, has fewer than 3 JSONL lines, or contains no usable user turn.
+- The transcript is missing or contains no usable matching turn. Check the Stop hook’s stderr for `[memsearch] Stop summary skipped`.
 - `plugins.claude-code.summarize.enabled` is `false`.
 - The Stop hook timed out or failed; inspect the Claude Code debug log for the hook result.
 
