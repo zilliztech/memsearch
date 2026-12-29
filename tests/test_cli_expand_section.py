@@ -403,12 +403,17 @@ def test_preamble_skips_commented_heading_and_stops_before_first_session(
 
 
 @pytest.mark.parametrize(
-    "path",
-    ["/home/u/.pi/agent/sessions/--home-u-My Project--/a.jsonl", r"C:\Users\Jane Doe\.claude\projects\p\a.jsonl"],
-    ids=["posix", "windows"],
+    ("path", "closing"),
+    [
+        ("/home/u/.pi/agent/sessions/--home-u-My Project--/a.jsonl", " -->"),
+        (r"C:\Users\Jane Doe\.claude\projects\p\a.jsonl", " -->"),
+        ("", " -->"),
+        ("", "--> <!-- other -->"),
+    ],
+    ids=["posix", "windows", "empty-pi-path", "empty-before-comment"],
 )
-def test_expand_reads_anchor_whose_transcript_path_has_spaces(monkeypatch, tmp_path, path) -> None:
-    text = f"### 10:01\n<!-- session:AAA turn:t1 transcript:{path} -->\n- Fixed the login redirect bug.\n"
+def test_expand_transcript_anchor_paths(monkeypatch, tmp_path, path, closing) -> None:
+    text = f"### 10:01\n<!-- session:AAA turn:t1 transcript:{path}{closing}\n- Fixed the login redirect bug.\n"
     source = tmp_path / "2026-09-24.md"
     source.write_text(text, encoding="utf-8")
     chunk = chunk_markdown(text, str(source))[0]
@@ -437,4 +442,8 @@ def test_expand_reads_anchor_whose_transcript_path_has_spaces(monkeypatch, tmp_p
     result = CliRunner().invoke(cli, ["expand", "abc", "-j"])
 
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["anchor"] == {"session": "AAA", "turn": "t1", "transcript": path}
+    data = json.loads(result.output)
+    if path:
+        assert data["anchor"] == {"session": "AAA", "turn": "t1", "transcript": path}
+    else:
+        assert "anchor" not in data

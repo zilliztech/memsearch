@@ -562,9 +562,9 @@ def expand(
             )
             anchor_text = expanded
 
-        # The transcript path is written unencoded and may contain spaces.
+        # Paths may contain spaces. Pi can also emit an empty path before the closing delimiter.
         anchor_match = re.search(
-            r"<!--\s*session:(\S+)\s+turn:(\S+)\s+transcript:(.+?)\s*-->",
+            r"<!--\s*session:(\S+)\s+turn:(\S+)\s+transcript:(?!-->)(\S.*?)\s*-->",
             anchor_text,
         )
         anchor = {}
