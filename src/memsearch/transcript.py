@@ -152,8 +152,13 @@ def _render_tool_input(tool_input: Any) -> str:
     if isinstance(tool_input, dict):
         for key in ("command", "cmd", "query", "pattern", "file_path", "path"):
             val = tool_input.get(key)
-            if val:
-                return " ".join(val) if isinstance(val, list) else str(val)
+            if not val:
+                continue
+            if isinstance(val, list):
+                if all(isinstance(item, str) for item in val):
+                    return " ".join(val)
+                return json.dumps(val, ensure_ascii=False)
+            return str(val)
         return json.dumps(tool_input, ensure_ascii=False)
     if isinstance(tool_input, list):
         return " ".join(str(x) for x in tool_input)
