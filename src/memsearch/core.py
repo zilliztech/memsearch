@@ -5,14 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .watcher import FileWatcher
+    from .watcher import FileWatcher, _WatchSession
 
 from .chunker import Chunk, chunk_markdown, clean_content_for_embedding, compute_chunk_id, validate_max_chunk_size
 from .compact import compact_chunks
@@ -388,6 +387,7 @@ class MemSearch:
         on_event: Callable[[str, str, Path], None] | None = None,
         on_error: Callable[[str, BaseException, Path], None] | None = None,
         debounce_ms: int | None = None,
+        _session: _WatchSession | None = None,
     ) -> FileWatcher:
         """Watch configured paths for markdown changes and auto-index.
 
@@ -420,31 +420,24 @@ class MemSearch:
             # ... watcher auto-indexes in background ...
             watcher.stop()
         """
-        from .watcher import FileWatcher
+        from .watcher import FileWatcher, _WatchSession
 
-        # Persistent event loop for watcher callbacks.
-        #
-        # asyncio.run() creates and closes a new loop on every call. Async
-        # HTTP clients (httpx — used by ollama, openai, voyage) cache
-        # connections tied to that loop, so a second asyncio.run() hits the
-        # closed loop and raises RuntimeError: Event loop is closed.
-        # This is a known httpx limitation:
-        #   https://github.com/encode/httpx/discussions/2489
-        #   https://github.com/encode/httpx/discussions/2959
-        loop = asyncio.new_event_loop()
-        # Each debounce timer runs on its own thread. Only one thread may drive
-        # this loop at a time; serialize deletes too so an in-flight index cannot
-        # restore chunks after their source has been deleted.
-        loop_lock = threading.Lock()
+        # The CLI's initial index may already have opened HTTP connections
+        # on this loop. Library callers that only watch get a fresh one.
+        session = _session or _WatchSession()
 
         def _on_change(event_type: str, file_path: Path) -> None:
             try:
-                with loop_lock:
+                # Serialize timers, including deletes, so an in-flight index
+                # cannot restore chunks after their source has been deleted.
+                with session.lock:
+                    if session.loop.is_closed():
+                        return
                     if event_type == "deleted":
                         self._store.delete_by_source(str(file_path))
                         summary = f"Removed chunks for {file_path}"
                     else:
-                        n = loop.run_until_complete(self.index_file(file_path))
+                        n = session.loop.run_until_complete(self.index_file(file_path))
                         summary = f"Indexed {n} chunks from {file_path}"
                 logger.info(summary)
                 if on_event is not None:
