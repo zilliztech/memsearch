@@ -93,9 +93,19 @@ async def summarize_text(
     if provider == "openai":
         return await _compact_openai(prompt, model or DEFAULT_OPENAI_MODEL, base_url=base_url, api_key=api_key)
     if provider == "anthropic":
-        return await _compact_anthropic(prompt, model or "claude-sonnet-5-5")
+        extra: dict[str, Any] = {}
+        if base_url is not None:
+            extra["base_url"] = base_url
+        if api_key is not None:
+            extra["api_key"] = api_key
+        return await _compact_anthropic(prompt, model or "claude-sonnet-5-5", **extra)
     if provider == "gemini":
-        return await _compact_gemini(prompt, model or "gemini-3-flash-preview")
+        extra = {}
+        if base_url is not None:
+            extra["base_url"] = base_url
+        if api_key is not None:
+            extra["api_key"] = api_key
+        return await _compact_gemini(prompt, model or "gemini-3-flash-preview", **extra)
     raise ValueError(
         f"Unknown LLM provider type {llm_provider!r}. Available: openai, openai-compatible, anthropic, gemini"
     )
@@ -128,20 +138,27 @@ async def _compact_openai(prompt: str, model: str, *, base_url: str | None = Non
     return resp.choices[0].message.content or ""
 
 
-async def _compact_anthropic(prompt: str, model: str) -> str:
+async def _compact_anthropic(
+    prompt: str, model: str, *, base_url: str | None = None, api_key: str | None = None
+) -> str:
     import anthropic
 
-    client = anthropic.AsyncAnthropic()  # reads ANTHROPIC_API_KEY
     kwargs: dict[str, Any] = {}
+    if api_key:
+        kwargs["api_key"] = resolve_env_ref(api_key)
+    if base_url:
+        kwargs["base_url"] = resolve_env_ref(base_url)
+    client = anthropic.AsyncAnthropic(**kwargs)  # falls back to ANTHROPIC_API_KEY
+    kwargs_req: dict[str, Any] = {}
     if model == "claude-sonnet-5-5":
         # Without tools, this mode skips thinking and returns only text.
         # extra_body supports the minimum Anthropic SDK version as well.
-        kwargs["extra_body"] = {"thinking": {"type": "between_tools"}}
+        kwargs_req["extra_body"] = {"thinking": {"type": "between_tools"}}
     resp = await client.messages.create(
         model=model,
         max_tokens=4096,
         messages=[{"role": "user", "content": prompt}],
-        **kwargs,
+        **kwargs_req,
     )
     # A model may emit a ThinkingBlock before the TextBlock, in which case
     # content[0] has no .text and indexing it raises AttributeError. Pick the
@@ -152,10 +169,17 @@ async def _compact_anthropic(prompt: str, model: str) -> str:
     raise ValueError("Anthropic response contained no text block")
 
 
-async def _compact_gemini(prompt: str, model: str) -> str:
+async def _compact_gemini(
+    prompt: str, model: str, *, base_url: str | None = None, api_key: str | None = None
+) -> str:
     from google import genai
 
-    client = genai.Client()  # reads GOOGLE_API_KEY
+    kwargs: dict[str, Any] = {}
+    if api_key:
+        kwargs["api_key"] = resolve_env_ref(api_key)
+    if base_url:
+        kwargs["http_options"] = {"base_url": resolve_env_ref(base_url)}
+    client = genai.Client(**kwargs)  # falls back to GOOGLE_API_KEY
     resp = await client.aio.models.generate_content(
         model=model,
         contents=prompt,
