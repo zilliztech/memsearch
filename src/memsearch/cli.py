@@ -40,10 +40,8 @@ from .index_state import (
 from .io import read_utf8_text_replace
 from .store import CollectionNotFoundError
 
-try:
-    from pymilvus.exceptions import MilvusException
-except ImportError:
-    MilvusException = Exception
+# Keep pymilvus imports in store commands. Even its exceptions module loads
+# the client and pandas on both config reads in the session-start hook.
 
 
 def _run(coro):
@@ -291,6 +289,8 @@ def index(
     description: str | None,
 ) -> None:
     """Index markdown files from PATHS."""
+    from pymilvus.exceptions import MilvusException
+
     from .core import MemSearch
 
     state_path = resolve_index_state_path(paths)
@@ -391,6 +391,8 @@ def search(
     json_output: bool,
 ) -> None:
     """Search indexed memory for QUERY."""
+    from pymilvus.exceptions import MilvusException
+
     from .core import MemSearch
 
     cfg = _safe_resolve_config(
@@ -487,6 +489,8 @@ def expand(
 
     Part of the progressive disclosure workflow (search -> expand -> transcript).
     """
+    from pymilvus.exceptions import MilvusException
+
     from .store import MilvusStore
 
     cfg = _safe_resolve_config(
@@ -689,6 +693,8 @@ def watch(
     description: str | None,
 ) -> None:
     """Watch PATHS for markdown changes and auto-index."""
+    from pymilvus.exceptions import MilvusException
+
     from .core import MemSearch
     from .watcher import _WatchSession
 
@@ -826,6 +832,8 @@ def compact(
     milvus_token: str | None,
 ) -> None:
     """Compress stored memories into a summary."""
+    from pymilvus.exceptions import MilvusException
+
     from .core import MemSearch
 
     cfg = _safe_resolve_config(
@@ -959,6 +967,8 @@ def stats(
     milvus_token: str | None,
 ) -> None:
     """Show statistics about the index."""
+    from pymilvus.exceptions import MilvusException
+
     from .store import MilvusStore
 
     cfg = _safe_resolve_config(
@@ -1007,6 +1017,8 @@ def reset(
     milvus_token: str | None,
 ) -> None:
     """Drop all indexed data."""
+    from pymilvus.exceptions import MilvusException
+
     from .store import MilvusStore
 
     cfg = _safe_resolve_config(
