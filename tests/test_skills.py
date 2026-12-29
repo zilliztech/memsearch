@@ -505,6 +505,26 @@ def test_add_persists_candidate_without_llm(tmp_path: Path) -> None:
     assert (project / ".memsearch" / "skill-candidates" / ".git").is_dir()
 
 
+def test_add_keeps_non_ascii_names_apart(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    project.mkdir()
+    names = ["部署流程", "数据备份", "测试 API", "发布 API"]
+
+    slugs = [skills_mod.add(name, f"{name} description", f"## {name}", project_dir=project) for name in names]
+
+    assert len(set(slugs)) == len(names)
+    assert all(re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", slug) for slug in slugs)
+    for name, slug in zip(names, slugs, strict=True):
+        skill_md = project / ".memsearch" / "skill-candidates" / slug / "SKILL.md"
+        assert f"## {name}" in skill_md.read_text(encoding="utf-8")
+
+    # The same name still updates its own candidate, and both the name and the slug can be installed.
+    assert skills_mod.add(names[0], "new description", "## updated", project_dir=project) == slugs[0]
+    for name in (names[0], slugs[0]):
+        installed = skills_mod.install(name, [".claude/skills"], project_dir=project)
+        assert installed == [str(project / ".claude" / "skills" / slugs[0] / "SKILL.md")]
+
+
 def test_add_rejects_empty_body(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="description and a body"):
         skills_mod.add("x", "desc", "   ", project_dir=tmp_path)
