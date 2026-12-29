@@ -34,6 +34,7 @@ from .maintenance import (
     MAX_PROMPT_CHARS,
     TaskContext,
     _file_lock,
+    _find_json_object,
     _input_digest,
     _is_due,
     _load_state,
@@ -190,7 +191,11 @@ def _parse_distill_response(raw: str) -> list[dict[str, Any]]:
     try:
         data = json.loads(text, strict=False)
     except json.JSONDecodeError as e:
-        raise RuntimeError(f"memory_to_skill LLM did not return valid JSON: {e}") from e
+        # Some models add prose or their reasoning around the JSON. Search the
+        # whole response: a fence matched above may belong to a skill body.
+        data = _find_json_object(raw, "skills")
+        if data is None:
+            raise RuntimeError(f"memory_to_skill LLM did not return valid JSON: {e}") from e
     skills = data.get("skills")
     if not isinstance(skills, list):
         raise RuntimeError("memory_to_skill response must contain a 'skills' list")
