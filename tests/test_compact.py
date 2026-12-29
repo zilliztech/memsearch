@@ -261,6 +261,26 @@ async def test_compact_chunks_dispatches_to_gemini(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_compact_chunks_keeps_other_braces_in_prompt_template(monkeypatch) -> None:
+    prompts: list[str] = []
+
+    async def fake_openai(prompt: str, model: str, **kwargs) -> str:
+        prompts.append(prompt)
+        return "summary"
+
+    monkeypatch.setattr(compact_module, "_compact_openai", fake_openai)
+
+    await compact_module.compact_chunks(
+        [{"content": "set {name} in config"}, {"content": "keep {chunks} as is"}],
+        prompt_template='Return JSON like {"title": "...", "tags": []}:\n{chunks}',
+    )
+
+    assert prompts == [
+        'Return JSON like {"title": "...", "tags": []}:\nset {name} in config\n\n---\n\nkeep {chunks} as is'
+    ]
+
+
+@pytest.mark.asyncio
 async def test_compact_chunks_rejects_prompt_without_chunks_placeholder() -> None:
     with pytest.raises(ValueError, match=r"prompt_template must include the \{chunks\} placeholder"):
         await compact_module.compact_chunks(
