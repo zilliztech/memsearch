@@ -14,9 +14,9 @@ def _write_jsonl(path: Path, rows: list[object]) -> None:
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
 
 
-def _run_parse(path: Path) -> str:
+def _run_parse(path: Path, *args: str) -> str:
     result = subprocess.run(
-        ["bash", str(SCRIPT), str(path)],
+        ["bash", str(SCRIPT), str(path), *args],
         check=True,
         capture_output=True,
         text=True,
@@ -64,6 +64,23 @@ def test_parse_rollout_old_schema_fixture() -> None:
 
     assert output.count("[User]: Repeat the marker twice.") == 1
     assert output.count("[Codex]: marker marker") == 1
+
+
+def test_stop_question_is_the_last_user_message_before_rendering(tmp_path: Path) -> None:
+    rollout = tmp_path / "rollout.jsonl"
+    question = "Привет " * 32
+    _write_jsonl(
+        rollout,
+        [
+            _task_started(),
+            _legacy_user("First request"),
+            _response_message("user", question),
+            _response_message("assistant", "Quoting a label:\n[User]: not a request"),
+        ],
+    )
+    first_line, _, transcript = _run_parse(rollout, "--with-question").partition("\n")
+    assert first_line == question[:200]
+    assert transcript == _run_parse(rollout)
 
 
 def test_parse_rollout_new_schema_fixture() -> None:
