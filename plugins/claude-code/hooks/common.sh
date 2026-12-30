@@ -444,7 +444,7 @@ kill_orphaned_index() {
 
   # 2. Sweep any orphaned memsearch index processes for this MEMORY_DIR
   local orphans
-  orphans=$(pgrep -f "memsearch index $MEMORY_DIR" 2>/dev/null || true)
+  orphans=$(_find_orphaned_pids "index" "$MEMORY_DIR")
   if [ -n "$orphans" ]; then
     echo "$orphans" | while read -r opid; do
       kill "$opid" 2>/dev/null || true
@@ -458,6 +458,42 @@ kill_orphaned_index() {
 
 WATCH_PIDFILE="$MEMSEARCH_DIR/.watch.pid"
 
+# Find orphaned memsearch processes for a subcommand and memory directory.
+# Uses pgrep when available; falls back to ps -ef + awk (e.g. Git for Windows).
+_find_orphaned_pids() {
+  local subcmd="$1"
+  local dir="$2"
+
+  if command -v pgrep >/dev/null 2>&1; then
+    pgrep -f "memsearch $subcmd $dir" 2>/dev/null || true
+    return 0
+  fi
+
+  if command -v ps >/dev/null 2>&1 && command -v awk >/dev/null 2>&1; then
+    ps -ef 2>/dev/null | _MS_SUBCMD="$subcmd" _MS_DIR="$dir" _MS_SELF="$$" _MS_SUBSHELL="${BASHPID:-$$}" awk '
+      BEGIN {
+        subcmd = ENVIRON["_MS_SUBCMD"]
+        dir = ENVIRON["_MS_DIR"]
+        self_pid = ENVIRON["_MS_SELF"]
+        subshell_pid = ENVIRON["_MS_SUBSHELL"]
+        gsub(/\\/, "/", dir)
+        target = subcmd " " dir
+      }
+      NR > 1 && $2 ~ /^[0-9]+$/ && $2 != self_pid && $2 != subshell_pid && $3 != subshell_pid {
+        line = $0
+        gsub(/\\/, "/", line)
+        pos = index(line, " " target)
+        if (pos > 0) {
+          prefix = substr(line, 1, pos - 1)
+          after = substr(line, pos + 1 + length(target))
+          if (prefix ~ /(^|[[:space:]\/"\047])memsearch(\.exe)?["\047]?[[:space:]]*$/ && (after == "" || after ~ /^[[:space:]"\047]/)) {
+            print $2
+          }
+        }
+      }
+    ' || true
+  fi
+}
 # Kill a process and its entire process group to avoid orphans
 _kill_tree() {
   local pid="$1"
@@ -483,7 +519,7 @@ stop_watch() {
 
   # 2. Sweep for orphaned watch processes targeting this MEMORY_DIR
   local orphans
-  orphans=$(pgrep -f "memsearch watch $MEMORY_DIR" 2>/dev/null || true)
+  orphans=$(_find_orphaned_pids "watch" "$MEMORY_DIR")
   if [ -n "$orphans" ]; then
     echo "$orphans" | while read -r opid; do
       kill "$opid" 2>/dev/null || true
