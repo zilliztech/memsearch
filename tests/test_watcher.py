@@ -293,10 +293,10 @@ class TestMovedEvents:
         got: list[tuple[str, Path]] = []
         handler = _MarkdownHandler(lambda event_type, path: got.append((event_type, path)), debounce_ms=30)
 
-        handler.dispatch(DirMovedEvent("/tmp/notes", "/tmp/renamed.md"))
+        handler.dispatch(DirMovedEvent("/tmp/notes.md", "/tmp/renamed.md"))
         _drain(handler)
 
-        assert got == [("deleted", Path("/tmp/notes"))]
+        assert got == [("deleted", Path("/tmp/notes.md"))]
 
 
 # ---------------------------------------------------------------------------

@@ -472,14 +472,14 @@ class MemSearch:
 
     def _deleted_sources(self, path: Path) -> list[Path]:
         """Return the sources to remove after a delete event for *path*."""
-        if path.suffix.lower() in (".md", ".markdown"):
-            return [path]
+        # A folder may be named like a note, so the suffix alone does not make *path* a file.
+        file_sources = [path] if path.suffix.lower() in (".md", ".markdown") else []
         # Like index(), keep the chunks when the watched folder itself is gone.
         if not _source_under_any_root(str(path), _cleanup_roots_for_paths(self._paths)):
-            return []
+            return file_sources
         # Files that are back on disk may already have been indexed again.
         sources = self._store.indexed_sources(filter_expr=_source_prefix_filter(f"{path}{os.sep}"))
-        return [source for source in map(Path, sorted(sources)) if not source.exists()]
+        return [source for source in map(Path, sorted(sources)) if not source.exists()] or file_sources
 
     # ------------------------------------------------------------------
     # Utilities

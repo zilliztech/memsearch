@@ -189,8 +189,8 @@ class FileWatcher:
         ``event_type`` is one of ``"created"``, ``"modified"``, ``"deleted"``.
         Moves are split into ``"deleted"`` for a markdown source and
         ``"modified"`` for a markdown destination that passes ``path_filter``.
-        A ``"deleted"`` path without a markdown extension is a folder, or on
-        Windows possibly another file.
+        A ``"deleted"`` path can also be a folder, whatever its extension, or
+        on Windows possibly another file.
     debounce_ms:
         Debounce delay in milliseconds.  Multiple events for the same
         file within this window are collapsed into one callback.

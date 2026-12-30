@@ -4,6 +4,7 @@ import asyncio
 import errno
 import json
 import os
+import shutil
 import threading
 import time
 from collections.abc import Iterator
@@ -66,7 +67,8 @@ class InMemoryStore:
             self._records_by_source[source] = existing
         return len(records)
 
-    def indexed_sources(self) -> set[str]:
+    def indexed_sources(self, *, filter_expr: str = "") -> set[str]:
+        # The filter is not applied, so use MilvusStore in tests that depend on it.
         return set(self._records_by_source)
 
     def delete_by_source(self, source: str) -> None:
@@ -559,3 +561,46 @@ def test_folder_delete_keeps_chunks_when_the_watched_folder_is_gone(
     docs.rename(tmp_path / "unmounted")
 
     assert ms._deleted_sources(docs) == []
+
+
+@pytest.mark.parametrize("name", ["archive.md", "archive.markdown"])
+@pytest.mark.parametrize("target", ["../archive.md", "renamed.md", "plain", "sub/archive.md", None])
+def test_watch_follows_a_folder_named_like_a_note(
+    watched_folder: tuple[MemSearch, Path], name: str, target: str | None
+) -> None:
+    ms, docs = watched_folder
+    folder = (docs / "old").rename(docs / name)
+    (folder / "sub").rename(folder / "sub.md")
+    (docs / "sub").mkdir()
+    # A note whose name starts with the folder's name is not in the folder.
+    others = {docs / "older" / "keep.md", write_note(docs / f"{name}.md", "# sibling\n\nalpha\n")}
+    asyncio.run(ms.index())
+    notes = ("a.md", "sub.md/b.md")
+    wait_for_sources(ms, {*others, *(folder / note for note in notes)})
+
+    watcher = ms.watch(debounce_ms=50)
+    try:
+        if target is None:
+            shutil.rmtree(folder)
+        else:
+            folder.rename(docs / target)
+        stays_in_tree = target is not None and not target.startswith("..")
+        wait_for_sources(ms, others | ({docs / target / note for note in notes} if stays_in_tree else set()))
+    finally:
+        watcher.stop()
+
+
+@pytest.mark.parametrize("suffix", [".md", ".markdown"])
+def test_deleted_path_with_a_markdown_suffix_can_be_a_note_or_a_folder(
+    watched_folder: tuple[MemSearch, Path], tmp_path: Path, suffix: str
+) -> None:
+    ms, docs = watched_folder
+    folder = (docs / "old").rename(docs / f"old{suffix}")
+    note = write_note(docs / f"note{suffix}", "# note\n\nalpha\n")
+    asyncio.run(ms.index())
+
+    note.unlink()
+    folder.rename(tmp_path / "archive")
+
+    assert ms._deleted_sources(note) == [note]
+    assert ms._deleted_sources(folder) == [folder / "a.md", folder / "sub" / "b.md"]
