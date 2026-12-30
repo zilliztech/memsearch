@@ -18,7 +18,9 @@ run_python -c '
 import json, sys
 from collections import namedtuple
 
-Turn = namedtuple("Turn", "prompt_id uuid question replies")
+Turn = namedtuple("Turn", "prompt_id uuid question replies synthetic")
+TASK_NOTIFICATION_LABEL = "(no typed prompt: a background task finished)"
+INJECTED_MESSAGE_LABEL = "(no typed prompt: an injected message arrived)"
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
@@ -42,18 +44,40 @@ def turns(lines):
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not isinstance(row, dict) or row.get("isMeta"):
+        if not isinstance(row, dict):
             continue
         if row.get("type") == "user":
             question = text_blocks(row.get("message"))
             if not question:  # Tool results do not start a turn.
                 continue
-            if turn:
-                yield turn
-            if question[0].startswith("<task-notification>"):
-                turn = None
+            row_pid = row.get("promptId")
+            is_meta = bool(row.get("isMeta"))
+            is_task_notification = question[0].startswith("<task-notification>")
+            is_compact = bool(row.get("isCompactSummary"))
+            if turn and row_pid and row_pid == turn.prompt_id:
+                if turn.synthetic and not (is_meta or is_task_notification or is_compact):
+                    turn = Turn(row_pid, row.get("uuid", ""), question, turn.replies, False)
+                continue
+            if is_compact and turn and not row_pid:
+                continue
+            if is_task_notification:
+                if turn:
+                    yield turn
+                turn = (
+                    Turn(row_pid, row.get("uuid", ""), [TASK_NOTIFICATION_LABEL], [], True)
+                    if row_pid
+                    else None
+                )
+            elif is_meta:
+                if not row_pid:
+                    continue
+                if turn:
+                    yield turn
+                turn = Turn(row_pid, row.get("uuid", ""), [INJECTED_MESSAGE_LABEL], [], True)
             else:
-                turn = Turn(row.get("promptId"), row.get("uuid", ""), question, [])
+                if turn:
+                    yield turn
+                turn = Turn(row_pid, row.get("uuid", ""), question, [], False)
         elif row.get("type") == "assistant" and turn:
             turn.replies.extend(text_blocks(row.get("message")))
     if turn:
@@ -61,15 +85,29 @@ def turns(lines):
 
 
 def select_turn(lines, prompt_id, final):
-    previous = latest = None
+    previous = latest = matched = None
     has_ids = False
     for turn in turns(lines):
         # promptId identifies the Stop event. The user message UUID is the L3 anchor.
-        if prompt_id and turn.prompt_id == prompt_id:
-            return turn
         if turn.prompt_id:
             has_ids = True
-        previous, latest = latest, turn
+        if prompt_id and turn.prompt_id == prompt_id:
+            if matched is None:
+                matched = turn
+            elif matched.synthetic and not turn.synthetic:
+                matched = Turn(
+                    turn.prompt_id,
+                    turn.uuid,
+                    turn.question,
+                    matched.replies + turn.replies,
+                    False,
+                )
+            else:
+                matched.replies.extend(turn.replies)
+        elif not turn.synthetic:
+            previous, latest = latest, turn
+    if matched is not None:
+        return matched
     if prompt_id and has_ids:
         return None  # The requested prompt is not on disk. Never borrow another turn.
     # Older transcripts lack prompt IDs. A trailing queued question may have
