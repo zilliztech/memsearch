@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -19,6 +20,8 @@ from watchdog.observers import Observer
 logger = logging.getLogger(__name__)
 
 DEFAULT_DEBOUNCE_MS = 1500
+
+_FOLDERS_TIMER = ""  # Key of the shared folder timer, never a real path.
 
 
 class _WatchSession:
@@ -64,6 +67,7 @@ class _MarkdownHandler(FileSystemEventHandler):
         self._path_filter = path_filter
         self._timers: dict[str, threading.Timer] = {}
         self._pending: dict[str, str] = {}  # path -> latest event_type
+        self._deleted_folders: set[str] = set()
         self._lock = threading.Lock()
 
     def _is_markdown(self, path: str) -> bool:
@@ -89,6 +93,24 @@ class _MarkdownHandler(FileSystemEventHandler):
             logger.debug("Debounced %s: %s", event_type, path)
             self._callback(event_type, Path(path))
 
+    def _schedule_folder_delete(self, path: str) -> None:
+        # Removing a tree reports every folder in it, so they share one timer.
+        with self._lock:
+            self._deleted_folders.add(path)
+            if _FOLDERS_TIMER not in self._timers:
+                timer = threading.Timer(self._debounce_s, self._fire_folder_deletes)
+                self._timers[_FOLDERS_TIMER] = timer
+                timer.start()
+
+    def _fire_folder_deletes(self) -> None:
+        with self._lock:
+            folders, self._deleted_folders = self._deleted_folders, set()
+            self._timers.pop(_FOLDERS_TIMER, None)
+        for folder in map(Path, sorted(folders)):
+            if not any(str(parent) in folders for parent in folder.parents):
+                logger.debug("Debounced folder delete: %s", folder)
+                self._callback("deleted", folder)
+
     def on_created(self, event: FileSystemEvent) -> None:
         if not event.is_directory and self._is_markdown(event.src_path) and self._should_process(event.src_path):
             self._schedule("created", event.src_path)
@@ -98,8 +120,15 @@ class _MarkdownHandler(FileSystemEventHandler):
             self._schedule("modified", event.src_path)
 
     def on_deleted(self, event: FileSystemEvent) -> None:
+        """Report deleted markdown files and folders.
+
+        A folder moved out of the tree arrives as one event for the folder,
+        with none for the files in it. Windows reports it as a deleted file.
+        """
         if not event.is_directory and self._is_markdown(event.src_path):
             self._schedule("deleted", event.src_path)
+        elif event.is_directory or sys.platform == "win32":
+            self._schedule_folder_delete(event.src_path)
 
     def on_moved(self, event: FileSystemEvent) -> None:
         """Report a rename as a delete of the old path and a change to the new one.
@@ -109,6 +138,8 @@ class _MarkdownHandler(FileSystemEventHandler):
         that same path, so the file that remains on disk is indexed.
         """
         if event.is_directory:
+            # The files get their own events, unless the folder moved on before it was listed.
+            self._schedule_folder_delete(event.src_path)
             return
         if self._is_markdown(event.src_path):
             self._schedule("deleted", event.src_path)
@@ -123,6 +154,7 @@ class _MarkdownHandler(FileSystemEventHandler):
                 timer.cancel()
             self._timers.clear()
             self._pending.clear()
+            self._deleted_folders.clear()
 
 
 class _SelectedFilesHandler(FileSystemEventHandler):
@@ -157,6 +189,8 @@ class FileWatcher:
         ``event_type`` is one of ``"created"``, ``"modified"``, ``"deleted"``.
         Moves are split into ``"deleted"`` for a markdown source and
         ``"modified"`` for a markdown destination that passes ``path_filter``.
+        A ``"deleted"`` path without a markdown extension is a folder, or on
+        Windows possibly another file.
     debounce_ms:
         Debounce delay in milliseconds.  Multiple events for the same
         file within this window are collapsed into one callback.

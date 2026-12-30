@@ -3,10 +3,17 @@
 import os
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
-from watchdog.events import DirMovedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent, FileSystemEvent
+from watchdog.events import (
+    DirDeletedEvent,
+    DirMovedEvent,
+    FileDeletedEvent,
+    FileModifiedEvent,
+    FileMovedEvent,
+    FileSystemEvent,
+)
 
 from memsearch.watcher import DEFAULT_DEBOUNCE_MS, FileWatcher, _MarkdownHandler
 
@@ -88,7 +95,8 @@ class TestMarkdownHandler:
         ev = _make_event(f"/tmp/file{ext}")
         handler.on_created(ev)
         handler.on_modified(ev)
-        handler.on_deleted(ev)
+        with patch("sys.platform", "linux"):
+            handler.on_deleted(ev)
 
         # No timers should have been created
         assert len(handler._timers) == 0
@@ -106,17 +114,48 @@ class TestMarkdownHandler:
         handler._timers["/tmp/ignored.md"].join()
         callback.assert_called_once_with("deleted", Path("/tmp/ignored.md"))
 
-    def test_directory_events_are_filtered(self):
+    def test_directory_created_and_modified_events_are_filtered(self):
         callback = MagicMock()
         handler = _MarkdownHandler(callback)
 
         ev = _make_event("/tmp/dir.md", is_directory=True)
         handler.on_created(ev)
         handler.on_modified(ev)
-        handler.on_deleted(ev)
 
         assert len(handler._timers) == 0
         callback.assert_not_called()
+
+    def test_deleted_folders_share_one_timer_and_report_the_topmost(self):
+        callback = MagicMock()
+        handler = _MarkdownHandler(callback, debounce_ms=30)
+
+        for path in ("/tmp/old/a", "/tmp/old/b", "/tmp/old", "/tmp/older"):
+            handler.dispatch(DirDeletedEvent(path))
+        assert len(handler._timers) == 1
+        _drain(handler)
+
+        assert callback.call_args_list == [call("deleted", Path("/tmp/old")), call("deleted", Path("/tmp/older"))]
+
+    def test_windows_reports_a_deleted_folder_as_a_file(self):
+        callback = MagicMock()
+        handler = _MarkdownHandler(callback, debounce_ms=30)
+
+        with patch("sys.platform", "win32"):
+            handler.dispatch(FileDeletedEvent("/tmp/old"))
+        _drain(handler)
+
+        callback.assert_called_once_with("deleted", Path("/tmp/old"))
+
+    def test_cancel_all_drops_deleted_folders(self):
+        callback = MagicMock()
+        handler = _MarkdownHandler(callback, debounce_ms=30)
+
+        handler.dispatch(DirDeletedEvent("/tmp/old"))
+        handler.cancel_all()
+        handler.dispatch(DirDeletedEvent("/tmp/new"))
+        _drain(handler)
+
+        callback.assert_called_once_with("deleted", Path("/tmp/new"))
 
     def test_debounce_coalesces_rapid_events(self):
         """Multiple rapid events for the same path should be collapsed."""
@@ -250,14 +289,14 @@ class TestMovedEvents:
 
         assert got == [("deleted", Path("/tmp/note.md"))]
 
-    def test_directory_move_is_ignored(self):
+    def test_directory_move_only_deletes_source(self):
         got: list[tuple[str, Path]] = []
         handler = _MarkdownHandler(lambda event_type, path: got.append((event_type, path)), debounce_ms=30)
 
-        handler.dispatch(DirMovedEvent("/tmp/notes.md", "/tmp/renamed.md"))
+        handler.dispatch(DirMovedEvent("/tmp/notes", "/tmp/renamed.md"))
         _drain(handler)
 
-        assert got == []
+        assert got == [("deleted", Path("/tmp/notes"))]
 
 
 # ---------------------------------------------------------------------------

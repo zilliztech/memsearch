@@ -365,12 +365,12 @@ class MilvusStore:
         )
         return {r["chunk_hash"] for r in results}
 
-    def indexed_sources(self) -> set[str]:
-        """Return all distinct source values in the collection."""
+    def indexed_sources(self, *, filter_expr: str = "") -> set[str]:
+        """Return the distinct source values in the collection, optionally filtered."""
         self._require_collection()
         results = self._connected_client().query(
             collection_name=self._collection,
-            filter='chunk_hash != ""',
+            filter=filter_expr if filter_expr else 'chunk_hash != ""',
             output_fields=["source"],
         )
         return {r["source"] for r in results}

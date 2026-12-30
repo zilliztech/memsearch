@@ -5,6 +5,8 @@ import errno
 import json
 import os
 import threading
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,7 @@ from click.testing import CliRunner
 from memsearch.cli import cli
 from memsearch.config import MemSearchConfig
 from memsearch.core import MemSearch
+from memsearch.store import MilvusStore
 
 
 class FakeEmbedder:
@@ -493,3 +496,66 @@ async def test_index_with_report_captures_file_failures(tmp_path: Path) -> None:
     assert report.failed_files[0].path == str(bad)
     assert "RuntimeError: embedding provider failed" in report.failed_files[0].error
     assert str(good) in store.indexed_sources()
+
+
+@pytest.fixture
+def watched_folder(tmp_path: Path) -> Iterator[tuple[MemSearch, Path]]:
+    """Index a folder, a nested folder and a sibling with the same prefix in Milvus Lite."""
+    docs = tmp_path / "docs"
+    for name in ("old/a.md", "old/sub/b.md", "older/keep.md"):
+        write_note(docs / name, f"# {name}\n\nalpha\n")
+    ms, _ = make_memsearch([docs])
+    ms._store = MilvusStore(uri=str(tmp_path / "test.db"), dimension=4, _create_if_missing=True)
+    asyncio.run(ms.index())
+    yield ms, docs
+    ms.close()
+
+
+def wait_for_sources(ms: MemSearch, expected: set[Path]) -> None:
+    deadline = time.monotonic() + 10
+    while ms.store.indexed_sources() != {str(path) for path in expected} and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert ms.store.indexed_sources() == {str(path) for path in expected}
+
+
+def test_watch_removes_chunks_when_folder_moves_out(watched_folder: tuple[MemSearch, Path], tmp_path: Path) -> None:
+    ms, docs = watched_folder
+    events: list[tuple[str, str, Path]] = []
+    watcher = ms.watch(debounce_ms=50, on_event=lambda *event: events.append(event))
+    try:
+        (docs / "old").rename(tmp_path / "archive")
+        wait_for_sources(ms, {docs / "older" / "keep.md"})
+    finally:
+        watcher.stop()
+
+    assert {(kind, path) for kind, _, path in events} == {
+        ("deleted", docs / "old" / "a.md"),
+        ("deleted", docs / "old" / "sub" / "b.md"),
+    }
+
+
+def test_watch_follows_a_folder_renamed_twice(watched_folder: tuple[MemSearch, Path]) -> None:
+    ms, docs = watched_folder
+    watcher = ms.watch(debounce_ms=50)
+    try:
+        (docs / "old").rename(docs / "mid")
+        (docs / "mid").rename(docs / "new")
+        wait_for_sources(ms, {docs / "new" / "a.md", docs / "new" / "sub" / "b.md", docs / "older" / "keep.md"})
+    finally:
+        watcher.stop()
+
+
+def test_folder_delete_keeps_files_that_are_on_disk(watched_folder: tuple[MemSearch, Path]) -> None:
+    ms, docs = watched_folder
+    (docs / "old" / "a.md").unlink()
+
+    assert ms._deleted_sources(docs / "old") == [docs / "old" / "a.md"]
+
+
+def test_folder_delete_keeps_chunks_when_the_watched_folder_is_gone(
+    watched_folder: tuple[MemSearch, Path], tmp_path: Path
+) -> None:
+    ms, docs = watched_folder
+    docs.rename(tmp_path / "unmounted")
+
+    assert ms._deleted_sources(docs) == []
