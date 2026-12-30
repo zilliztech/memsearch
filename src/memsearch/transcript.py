@@ -449,18 +449,16 @@ def parse_transcript(path: str | Path) -> list[Turn]:
     return _PARSERS[kind](entries)
 
 
-def select_turns(turns: list[Turn], turn_id: str | None, context: int) -> list[Turn]:
-    """Return context for an exact ID or unique prefix, or all turns for ID-less logs.
+def _find_turn(turns: list[Turn], turn_id: str) -> int | None:
+    """Return the index for an exact ID or unique prefix, or None for ID-less logs.
 
-    Raise ValueError if a requested turn cannot be resolved in a log with IDs.
+    Raise ValueError if the turn cannot be resolved in a log with IDs.
     """
-    if turn_id is None:
-        return turns
     if not turn_id:
         raise ValueError("Turn ID cannot be empty.")
     for i, turn in enumerate(turns):
         if turn.uuid == turn_id:
-            return turns[max(0, i - context) : i + context + 1]
+            return i
 
     # Numeric steps (Antigravity) require an exact match. A UUID prefix (Pi)
     # may itself consist entirely of digits, so check the stored ID.
@@ -474,14 +472,25 @@ def select_turns(turns: list[Turn], turn_id: str | None, context: int) -> list[T
             if match is not None:
                 raise ValueError(f"Ambiguous turn prefix {turn_id!r}. Use a longer ID.")
             match = i
-    if not has_ids:
-        return turns
-    if match is None:
+    if has_ids and match is None:
         raise ValueError(f"Turn not found: {turn_id}")
-    return turns[max(0, match - context) : match + context + 1]
+    return match
 
 
-def format_turns(turns: list[Turn]) -> str:
+def select_turns(turns: list[Turn], turn_id: str | None, context: int) -> list[Turn]:
+    """Return context for an exact ID or unique prefix, or all turns for ID-less logs.
+
+    Raise ValueError if a requested turn cannot be resolved in a log with IDs.
+    """
+    if turn_id is None:
+        return turns
+    i = _find_turn(turns, turn_id)
+    if i is None:
+        return turns
+    return turns[max(0, i - context) : i + context + 1]
+
+
+def _render_turns(turns: list[Turn]) -> str:
     lines: list[str] = []
     for t in turns:
         who = "User" if t.role == "user" else "Assistant"
@@ -493,7 +502,25 @@ def format_turns(turns: list[Turn]) -> str:
             if tc.output:
                 lines.append(f"  → {tc.output}")
         lines.append("")
-    rendered = "\n".join(lines).strip() + "\n"
+    return "\n".join(lines).strip() + "\n"
+
+
+def format_turns(turns: list[Turn], turn_id: str | None = None) -> str:
+    """Render turns within MAX_RENDER_CHARS, cutting text before *turn_id* first.
+
+    Without a requested turn, keep the start of the transcript.
+    """
+    rendered = _render_turns(turns)
+    if len(rendered) <= MAX_RENDER_CHARS:
+        return rendered
+    target = _find_turn(turns, turn_id) if turn_id is not None else None
+    earlier = ""
+    if target:
+        # Long commands in earlier turns must not push out the requested one.
+        rendered = _render_turns(turns[target:])
+        marker = "…[earlier turns truncated]\n"
+        room = MAX_RENDER_CHARS - len(rendered) - len(marker) - 1
+        earlier = marker + (_render_turns(turns[:target])[-room:] if room > 0 else "") + "\n"
     if len(rendered) > MAX_RENDER_CHARS:
         rendered = rendered[:MAX_RENDER_CHARS] + "\n…[transcript truncated]\n"
-    return rendered
+    return earlier + rendered
