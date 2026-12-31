@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import re
 import sys
 from contextlib import suppress
 from pathlib import Path
+from typing import TextIO
 
 import click
 
@@ -199,6 +201,22 @@ def _configure_cli_streams() -> None:
     for stream in (sys.stdout, sys.stderr):
         with suppress(AttributeError, OSError):
             stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def _read_input(stream: TextIO) -> str:
+    """Read user input as UTF-8, falling back to the stream's own encoding.
+
+    Piped transcripts and skill bodies are usually UTF-8, but Windows decodes
+    them with the ANSI code page. A terminal is already decoded correctly.
+    """
+    if not hasattr(stream, "buffer") or stream.isatty():
+        return stream.read()
+    data = stream.buffer.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode(stream.encoding, stream.errors or "strict")
+    return io.StringIO(text, newline=None).read()
 
 
 class _MemSearchGroup(click.Group):
@@ -926,7 +944,7 @@ def summarize(plugin: str, agent_name: str) -> None:
 
     provider_type = provider_cfg.type or provider_name
     model = str(summarize_cfg.get("model") or provider_cfg.model or "").strip() or None
-    transcript = sys.stdin.read()
+    transcript = _read_input(sys.stdin)
     if not transcript.strip():
         return
 
@@ -1584,7 +1602,7 @@ def skills_add(name: str, description: str, body_file) -> None:
     from . import skills as skills_mod
 
     try:
-        slug = skills_mod.add(name, description, body_file.read())
+        slug = skills_mod.add(name, description, _read_input(body_file))
     except ValueError as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1) from None
