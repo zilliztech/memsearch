@@ -79,6 +79,7 @@ def test_explicit_memory_and_collection_scope(runtime, tmp_path, monkeypatch):
     assert cfg.milvus.collection == derived
     assert cfg.plugins.antigravity.project_review.output_file == str(memory / "PROJECT.md")
     assert cfg.plugins.antigravity.user_profile.output_file == str(memory / "USER.md")
+    assert cfg.plugins.antigravity.lessons.output_file == str(memory / "LESSONS.md")
 
 
 def test_explicit_embedding_remote_uri_and_collection_survive(runtime, tmp_path):
@@ -369,20 +370,25 @@ def test_all_three_maintenance_tasks_opt_in_interval_and_memory_root(runtime, tm
     results, skill = runtime.maintenance(tmp_path, memory, cfg)
     assert all(r.action == "disabled" for r in results) and skill.action == "disabled"
     assert not calls
-    for task in ("project_review", "user_profile", "memory_to_skill"):
+    for task in ("project_review", "user_profile", "lessons", "memory_to_skill"):
         getattr(cfg.plugins.antigravity, task).enabled = True
         getattr(cfg.plugins.antigravity, task).model = "background-model"
     results, skill = runtime.maintenance(tmp_path, memory, cfg)
-    assert len(calls) == 3 and all(model == "background-model" for _, model in calls)
+    assert len(calls) == 4 and all(model == "background-model" for _, model in calls)
     assert all("synthetic reusable workflow" in prompt for prompt, _ in calls)
     assert all(r.action == "replace" for r in results)
     assert skill.action == "none"
-    assert (memory / "PROJECT.md").exists() and (memory / "USER.md").exists()
+    assert (memory / "PROJECT.md").exists() and (memory / "USER.md").exists() and (memory / "LESSONS.md").exists()
     results, skill = runtime.maintenance(tmp_path, memory, cfg)
     assert all(r.action == "skip" for r in results) and skill.action == "skip"
-    assert len(calls) == 3
+    assert len(calls) == 4
     state = json.loads((memory / ".maintenance-state.json").read_text())
-    assert set(state) == {"antigravity.project_review", "antigravity.user_profile", "antigravity.memory_to_skill"}
+    assert set(state) == {
+        "antigravity.project_review",
+        "antigravity.user_profile",
+        "antigravity.lessons",
+        "antigravity.memory_to_skill",
+    }
 
 
 def test_snapshot_uses_full_companion_before_next_turn(runtime, tmp_path):

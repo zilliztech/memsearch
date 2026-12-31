@@ -371,6 +371,12 @@ def index(
     type=click.Path(),
     help="Filter by literal path prefix. End with / to scope a directory even if it is missing locally.",
 )
+@click.option(
+    "--min-score",
+    default=None,
+    type=float,
+    help="Minimum similarity score threshold; omit lower-scoring results.",
+)
 @_common_options
 @click.option("--reranker-model", default=None, help="Cross-encoder model for reranking (empty string disables).")
 @click.option("--json-output", "-j", is_flag=True, help="Output as JSON.")
@@ -378,6 +384,7 @@ def search(
     query: str,
     top_k: int | None,
     source_prefix: str | None,
+    min_score: float | None,
     provider: str | None,
     model: str | None,
     batch_size: int | None,
@@ -412,7 +419,7 @@ def search(
     ms = None
     try:
         ms = MemSearch(**_cfg_to_memsearch_kwargs(cfg))
-        results = _run(ms.search(query, top_k=top_k or 5, source_prefix=source_prefix))
+        results = _run(ms.search(query, top_k=top_k or 5, source_prefix=source_prefix, min_score=min_score))
         if json_output:
             click.echo(json.dumps(results, indent=2, ensure_ascii=False))
         else:
@@ -1100,7 +1107,7 @@ def _maintenance_configured(section: dict) -> bool:
     """Whether the config file already enables a maintenance task for this platform."""
     return any(
         isinstance(section.get(task_name), dict) and bool(section[task_name].get("enabled"))
-        for task_name in ("project_review", "user_profile", "memory_to_skill")
+        for task_name in ("project_review", "user_profile", "lessons", "memory_to_skill")
     )
 
 
@@ -1386,6 +1393,7 @@ def config_init(project: bool) -> None:
             for task_name, task_label in (
                 ("project_review", "project review"),
                 ("user_profile", "user profile"),
+                ("lessons", "lessons"),
             ):
                 task_result = _prompt_maintenance_task(
                     key,
@@ -1427,6 +1435,10 @@ def config_init(project: bool) -> None:
     result["prompts"]["user_profile"] = click.prompt(
         "  User profile prompt file",
         default=current.prompts.user_profile,
+    )
+    result["prompts"]["lessons"] = click.prompt(
+        "  Lessons prompt file",
+        default=current.prompts.lessons,
     )
     result["prompts"]["memory_to_skill"] = click.prompt(
         "  Memory to skill prompt file", default=current.prompts.memory_to_skill

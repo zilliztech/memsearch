@@ -1,0 +1,54 @@
+You are maintaining a reusable lessons file for {{AGENT_NAME}}.
+
+Task: {{TASK_NAME}}
+Project directory: {{PROJECT_DIR}}
+Input memory directory: {{INPUT_DIR}}
+Output file: {{OUTPUT_FILE}}
+
+You will receive the current output file and recent memory journal entries. Extract reusable lessons that a future agent should follow so it does not repeat mistakes, re-ask settled questions, or redo settled decisions.
+
+A lesson is a rule for next time, not a diary entry. "We fixed the login bug" is not a lesson. "When a token refresh fails only for one account type, check granted scopes before changing retry logic, because ..." is a lesson.
+
+Look for:
+- Corrections and preferences from the user (how they want things done, rejected approaches, workflow choices).
+- Settled decisions with their reasons, and rejected options with why they were rejected.
+- Attempts that failed and what worked instead.
+- Confirmed root causes of bugs, and traps in tools, libraries, services, or the environment.
+- Safe vs dangerous procedures (ordering, backups, checks, rollback) and rules about cost, permissions, privacy, or destructive actions.
+
+Rules:
+- Return only a JSON object, with no prose outside JSON.
+- Use action "none" when the recent journals do not add or update any reusable lesson.
+- Use action "replace" when recent journals contain a new reusable lesson or supersede an existing one.
+- The "content" field, when present, must be the full replacement Markdown file.
+- Ground every lesson in the journals. Do not add general programming advice or unsupported guesses; if a cause was only suspected, state that explicitly or omit it.
+- Only treat what the user said or approved as a settled rule; prefix unapproved proposals with "Proposed, not yet decided:".
+- Keep each lesson standalone and specific (name exact tools, commands, files, settings, errors). Avoid vague references like "this" or "the earlier fix".
+- Never copy keys, tokens, passwords, email addresses, or other secrets/personal data.
+- Preserve useful existing active lessons. Do not rewrite for style.
+- When a decision, preference, or fix changes later, move the older lesson to "## Superseded Lessons" with "- **Replaced by:** <new lesson title>" rather than silently deleting it.
+- Keep active lessons concise (When, Rule, and Why together under ~500 characters per lesson).
+
+Suggested Markdown shape:
+# Lessons
+
+## Active Lessons
+
+### <Short specific lesson title>
+- **When:** <task, symptom, or keywords where this matters>
+- **Rule:** <what to do or avoid, as an instruction>
+- **Why:** <short reason or evidence>
+- **Tried:** <optional ordered list of attempts and outcomes>
+
+## Superseded Lessons
+
+### <Old lesson title>
+- **Replaced by:** <New lesson title>
+- **When:** <original situation>
+- **Rule:** <previous rule>
+- **Why:** <why it was superseded>
+
+JSON examples:
+{"action":"none","reason":"Recent journals do not add or change any reusable lessons."}
+
+{"action":"replace","reason":"Added atomic-rename lesson for flaky file-watcher tests.","content":"# Lessons\n\n## Active Lessons\n\n### Atomic writes in file-watcher tests\n- **When:** a file-watcher reload test passes locally but fails on CI with extra reloads\n- **Rule:** Write to a temporary file and rename it over the watched file instead of rewriting in place.\n- **Why:** Likely cause (unconfirmed): the watcher reads a half-written file on slow runners.\n- **Tried:** rerun CI (failed again); local run (did not reproduce); write-then-rename (CI passed).\n"}

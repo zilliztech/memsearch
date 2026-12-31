@@ -278,10 +278,14 @@ def config(project: Path, memory: Path, default_collection: str):
     # Keep explicit output conventions, but relocate default artifacts together
     # with an explicit MEMSEARCH_DIR. Other hosts retain their current behavior.
     platform = cfg.plugins.antigravity
-    for task, filename in ((platform.project_review, "PROJECT.md"), (platform.user_profile, "USER.md")):
+    for task, filename in (
+        (platform.project_review, "PROJECT.md"),
+        (platform.user_profile, "USER.md"),
+        (platform.lessons, "LESSONS.md"),
+    ):
         if task.output_file == f".memsearch/{filename}":
             task.output_file = str(memory / filename)
-    for task in ("summarize", "project_review", "user_profile", "memory_to_skill"):
+    for task in ("summarize", "project_review", "user_profile", "lessons", "memory_to_skill"):
         if not getattr(cfg.prompts, task):
             setattr(cfg.prompts, task, str(PLUGIN / "prompts" / f"{task}.txt"))
     return cfg

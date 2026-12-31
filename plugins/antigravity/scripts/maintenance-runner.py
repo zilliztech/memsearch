@@ -280,7 +280,7 @@ def ensure_memsearch_importable(entrypoint: Path | None = None) -> None:
 def apply_plugin_prompt_defaults(cfg) -> None:
     plugin_dir = Path(__file__).resolve().parent.parent
     prompts_dir = plugin_dir / "prompts"
-    for task in ("project_review", "user_profile", "memory_to_skill"):
+    for task in ("project_review", "user_profile", "lessons", "memory_to_skill"):
         if getattr(cfg.prompts, task, ""):
             continue
         prompt_file = prompts_dir / f"{task}.txt"

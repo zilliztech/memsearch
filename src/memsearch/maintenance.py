@@ -28,7 +28,7 @@ from .config import (
 )
 from .io import read_utf8_text_replace
 
-TASKS = ("project_review", "user_profile")
+TASKS = ("project_review", "user_profile", "lessons")
 MAX_PROMPT_CHARS = 80_000
 MAX_COMMAND_OUTPUT = 12_000
 MAX_TOOL_CALLS = 3

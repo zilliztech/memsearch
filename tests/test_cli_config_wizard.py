@@ -27,7 +27,7 @@ def _run(runner, answers):
 
 def test_real_prompts_configure_only_pi(wizard):
     target, runner = wizard
-    result = _run(runner, ["n"] * 5 + ["y", "y", "native", "summary-small", "n"] + [""] * 5)
+    result = _run(runner, ["n"] * 5 + ["y", "y", "native", "summary-small", "n"] + [""] * 6)
 
     assert result.exit_code == 0, result.output
     assert load_config_file(target)["plugins"] == {
@@ -54,7 +54,7 @@ def test_real_prompts_edit_pi_maintenance_preserves_skipped_plugins(wizard):
     provider = {"type": "openai", "base_url": "https://example.test/v1", "api_key": "env:TEAM_TEST_KEY"}
     save_config({"plugins": {"codex": skipped, "workbuddy": skipped}, "llm": {"providers": {"team": provider}}}, target)
     # Skip all summary sections; configure only Pi maintenance and enable project review.
-    result = _run(runner, ["n"] * 6 + ["y"] + ["n"] * 5 + ["y", "y"] + [""] * 5 + ["n", "n"] + [""] * 5)
+    result = _run(runner, ["n"] * 6 + ["y"] + ["n"] * 5 + ["y", "y"] + [""] * 5 + ["n", "n", "n"] + [""] * 6)
 
     assert result.exit_code == 0, result.output
     saved = load_config_file(target)
@@ -71,7 +71,7 @@ def test_real_prompts_keep_disabled_summary_on_default_answers(wizard):
     settings = {"enabled": False, "provider": "team", "model": "summary-small"}
     save_config({"plugins": {"pi": {"summarize": settings}}}, target)
     # Pi's configuration gate defaults to yes, but its enabled flag stays false.
-    result = _run(runner, [""] * 13)
+    result = _run(runner, [""] * 14)
 
     assert result.exit_code == 0, result.output
     assert load_config_file(target)["plugins"]["pi"]["summarize"] == settings
@@ -79,7 +79,7 @@ def test_real_prompts_keep_disabled_summary_on_default_answers(wizard):
     assert "Pi summarize provider" not in result.output
 
 
-@pytest.mark.parametrize("task", ["summarize", "project_review", "user_profile", "memory_to_skill"])
+@pytest.mark.parametrize("task", ["summarize", "project_review", "user_profile", "lessons", "memory_to_skill"])
 def test_real_prompts_disable_task_preserves_its_settings(wizard, task):
     target, runner = wizard
     settings = {"enabled": True, "provider": "team", "model": "small"}
@@ -93,8 +93,8 @@ def test_real_prompts_disable_task_preserves_its_settings(wizard, task):
     if task == "summarize":
         answers = ["n"] * 5 + ["y", "n", "n"]
     else:
-        answers = ["n"] * 6 + ["y"] + ["n"] * 5 + ["y", "n", "n", "n"]
-    result = _run(runner, answers + [""] * 5)
+        answers = ["n"] * 6 + ["y"] + ["n"] * 5 + ["y", "n", "n", "n", "n"]
+    result = _run(runner, answers + [""] * 6)
 
     assert result.exit_code == 0, result.output
     expected = deepcopy(settings)
@@ -107,7 +107,7 @@ def test_real_prompts_skip_all_preserves_existing_plugin_settings(wizard):
     target, runner = wizard
     plugins = {"pi": {"summarize": {"enabled": True, "provider": "team", "model": "small"}}}
     save_config({"plugins": plugins}, target)
-    result = _run(runner, ["n"] * 7 + [""] * 5)
+    result = _run(runner, ["n"] * 7 + [""] * 6)
 
     assert result.exit_code == 0, result.output
     assert load_config_file(target)["plugins"] == plugins

@@ -152,7 +152,7 @@ def test_search_default_collection_respects_config_and_explicit_cli(
         def __init__(self, **kwargs) -> None:
             created_collections.append(kwargs["collection"])
 
-        async def search(self, _query, *, top_k, source_prefix):
+        async def search(self, _query, *, top_k, source_prefix, min_score=None):
             return []
 
         def close(self) -> None:

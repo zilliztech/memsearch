@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -253,6 +254,7 @@ class MemSearch:
         *,
         top_k: int = 10,
         source_prefix: str | Path | None = None,
+        min_score: float | None = None,
     ) -> list[dict[str, Any]]:
         """Semantic search across indexed chunks.
 
@@ -265,6 +267,9 @@ class MemSearch:
         source_prefix:
             Literal path prefix. Existing directories include their descendants.
             Use a string ending in ``/`` for a directory that is missing locally.
+        min_score:
+            Optional minimum score threshold. Results scoring below this value
+            are omitted.
 
         Returns
         -------
@@ -272,6 +277,8 @@ class MemSearch:
             Each dict contains ``content``, ``source``, ``heading``,
             ``score``, and other metadata.
         """
+        if min_score is not None and math.isnan(min_score):
+            raise ValueError("min_score must be a finite number")
         self._store._require_collection()
         filter_expr = ""
         if source_prefix is not None:
@@ -287,6 +294,8 @@ class MemSearch:
                 results = await asyncio.to_thread(rerank, query, results, model_name=self._reranker_model, top_k=top_k)
             else:
                 results = rerank(query, results, model_name=self._reranker_model, top_k=top_k)
+        if min_score is not None:
+            results = [r for r in results if float(r.get("score", 0.0)) >= min_score]
         return results
 
     # ------------------------------------------------------------------
