@@ -860,7 +860,7 @@ def compact(
     if not prompt_template and cfg.prompts.compact:
         prompt_template = Path(cfg.prompts.compact).expanduser().read_text(encoding="utf-8")
     if not prompt_template and cfg.compact.prompt_file:
-        prompt_template = Path(cfg.compact.prompt_file).read_text(encoding="utf-8")
+        prompt_template = Path(cfg.compact.prompt_file).expanduser().read_text(encoding="utf-8")
 
     # Resolve LLM settings: --llm-* flags > [llm] > [compact] (deprecated) > defaults
     eff_provider = cfg.llm.provider or cfg.compact.llm_provider

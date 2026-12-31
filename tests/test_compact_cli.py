@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from memsearch import cli as cli_module
@@ -185,6 +186,17 @@ def test_compact_flags_and_llm_config_override_deprecated_compact_config(monkeyp
     assert captured["llm_provider"] == "gemini"
     assert captured["llm_model"] == "flag-model"
     assert captured["llm_base_url"] == "https://legacy.example.com/v1"
+
+
+@pytest.mark.parametrize("section, key", [("prompts", "compact"), ("compact", "prompt_file")])
+def test_compact_expands_user_home_in_configured_prompt_file(monkeypatch, tmp_path: Path, section: str, key: str):
+    (tmp_path / "prompt.txt").write_text("From home:\n{chunks}\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    captured = _run_compact(monkeypatch, tmp_path, {section: {key: "~/prompt.txt"}}, [])
+
+    assert captured["prompt_template"] == "From home:\n{chunks}\n"
 
 
 def test_summarize_uses_named_provider(monkeypatch, tmp_path: Path):
