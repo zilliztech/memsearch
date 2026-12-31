@@ -25,6 +25,7 @@ from opencode_turns import (
     get_db_path,
     message_fingerprint,
     open_source,
+    parse_session,
     project_root,
     session_ids,
     session_row,
@@ -506,6 +507,17 @@ def capture_batch(conn, store, scope, db_path, summarizer, *, enabled=True, init
     return source, captured
 
 
+def maintenance_reader(scope: Scope, db_path: str):
+    """Use the active host database and checkout, independent of the model request."""
+
+    def read(path: Path, session: str, turn: str, context: int) -> str:
+        if path.resolve(strict=True) != Path(db_path):
+            raise ValueError("Not the active OpenCode database")
+        return parse_session(session, scope, db_path, turn_id=turn, context=context)
+
+    return read
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-dir", required=True)
@@ -568,6 +580,7 @@ def main():
                 Path(scope.root),
                 str(Path(scope.root) / ".memsearch"),
                 cfg,
+                db_reader=maintenance_reader(scope, db_path),
                 native_runner=lambda ctx, prompt: native_request(prompt, ctx.task_config.model, ctx.task),
             )
             emit({"type": "done", "captured": 0})

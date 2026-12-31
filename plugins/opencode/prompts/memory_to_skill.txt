@@ -70,7 +70,8 @@ Accuracy — confirm from the original, do not hallucinate:
   (Codex), or `db:`/a `session:` id (OpenCode). For a file-based transcript, run
   `memsearch transcript <file>` (optionally `--turn <id>`) to read the original
   turns WITH their tool calls — that is where the real commands and output live.
-  For a session/db anchor (OpenCode), use that platform's transcript script.
+  For a db: anchor, use the available memory tool with the exact session and
+  turn. Use only the read operations offered by the host.
 - If you cannot read the transcript or confirm a detail, capture only what the
   summary clearly states; keep the step general or omit it — a plausible-but-wrong
   command is worse than none. Never invent specifics.

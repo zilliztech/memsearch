@@ -8,20 +8,28 @@ import json
 import os
 import re
 import shlex
-import shutil
-import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
 from ._maintenance_lock import file_lock as _file_lock
+from ._maintenance_reads import (
+    TOOL_HELP,
+    UNAVAILABLE,
+    Anchor,
+    journal_anchors,
+    journal_files,
+    parse_read,
+    read_evidence,
+)
 from .compact import DEFAULT_OPENAI_MODEL, openai_chat_kwargs, summarize_text
 from .config import (
     LLMProviderConfig,
     MemSearchConfig,
+    MilvusConfig,
     PluginMaintenanceTaskConfig,
     config_to_dict,
     resolve_env_ref,
@@ -53,6 +61,10 @@ class TaskContext:
     input_dir: Path
     output_file: Path
     input_digest: str
+    anchors: frozenset[Anchor] = frozenset()
+    milvus: MilvusConfig | None = field(default=None, repr=False)
+    read_db_turn: Callable[[Path, str, str, int], str] | None = None
+    reads: int = 0
 
 
 def run_due_tasks(
@@ -188,9 +200,7 @@ def _input_digest(input_dir: Path) -> str:
     h = hashlib.sha256()
     if not input_dir.is_dir():
         return "sha256:empty"
-    for path in sorted(input_dir.rglob("*.md")):
-        if not path.is_file():
-            continue
+    for path in sorted(journal_files(input_dir)):
         rel = str(path.relative_to(input_dir))
         h.update(rel.encode())
         h.update(b"\0")
@@ -238,6 +248,7 @@ def _build_prompt(ctx: TaskContext, cfg: MemSearchConfig) -> str:
         ctx.input_dir,
         budget=journal_budget,
     )
+    ctx.anchors = journal_anchors(journals)
     prompt = f"""{template}
 
 ## Existing output file
@@ -280,7 +291,7 @@ def _read_recent_journals(
         return ""
     chunks: list[str] = []
     files = sorted(
-        (p for p in input_dir.rglob("*.md") if p.is_file()),
+        journal_files(input_dir),
         key=lambda p: p.stat().st_mtime,
     )[-max_files:]
     for path in files:
@@ -303,6 +314,7 @@ def run_task_llm(ctx: TaskContext, prompt: str, cfg: MemSearchConfig) -> str:
     Host-native providers are handled by plugin-local runners because the
     invocation details belong to each plugin host, not the Python core.
     """
+    ctx.milvus = cfg.milvus
     provider_name = (ctx.task_config.provider or "native").strip()
     if provider_name == "native":
         raise RuntimeError("Native maintenance providers must be handled by the plugin runner")
@@ -452,13 +464,13 @@ def _openai_memory_tool_schema() -> dict[str, Any]:
         "type": "function",
         "function": {
             "name": "run_memory_command",
-            "description": "Run a restricted read-only memsearch memory drill-down command.",
+            "description": TOOL_HELP,
             "parameters": {
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "A read-only command such as memsearch expand, memsearch transcript, find, or grep under the memory input directory.",
+                        "description": "A single memory read request.",
                     }
                 },
                 "required": ["command"],
@@ -518,7 +530,7 @@ def _run_anthropic_with_tools(ctx: TaskContext, prompt: str, model: str | None, 
 def _anthropic_memory_tool_schema() -> dict[str, Any]:
     return {
         "name": "run_memory_command",
-        "description": "Run a restricted read-only memsearch memory drill-down command.",
+        "description": TOOL_HELP,
         "input_schema": {
             "type": "object",
             "properties": {"command": {"type": "string"}},
@@ -536,9 +548,9 @@ def _run_gemini_with_tools(ctx: TaskContext, prompt: str, model: str | None, pro
     chosen_model = model or "gemini-3-flash-preview"
 
     def run_memory_command_tool(command: str) -> str:
-        """Run a restricted read-only memsearch memory drill-down command."""
         return run_memory_command(command, ctx)
 
+    run_memory_command_tool.__doc__ = TOOL_HELP
     resp = client.models.generate_content(
         model=chosen_model,
         contents=prompt,
@@ -553,45 +565,24 @@ def run_memory_command(
     *,
     executor: Callable[[list[str], Path], str] | None = None,
 ) -> str:
-    """Validate a read-only command, optionally using a host's scoped executor."""
-    execute = executor or _run_restricted
-    if not command.strip():
-        return "Error: empty command"
-    if re.search(r"[|;&<>`$(){}]", command):
-        return "Error: shell metacharacters are not allowed"
+    """Interpret a bounded read request. Native hosts can supply a narrower executor."""
+    if executor is None:
+        if ctx.reads >= MAX_TOOL_CALLS:
+            return "Error: memory tool call limit reached"
+        ctx.reads += 1
+    if not isinstance(command, str) or len(command) > 4096 or any(c in command for c in "\r\n\0"):
+        return "Error: invalid memory request"
     try:
         argv = _split_command(command)
-    except ValueError as e:
-        return f"Error: {e}"
-    if not argv:
-        return "Error: empty command"
-
-    allowed_roots = [ctx.project_dir, ctx.input_dir, ctx.memsearch_dir]
-    executable = argv[0]
-    if executable == "memsearch":
-        if len(argv) < 2 or argv[1] not in {"expand", "transcript"}:
-            return "Error: only memsearch expand/transcript are allowed"
-        # `transcript` is a bounded, read-only formatter — it only reads a session
-        # transcript and prints its turns. The original transcript lives outside the
-        # memory roots (e.g. ~/.claude/projects), so the path check is skipped here;
-        # the command itself is the boundary.
-        if argv[1] == "transcript":
-            return execute(argv, ctx.project_dir)
-        checked = _validate_paths_in_args(argv[2:], allowed_roots, cwd=ctx.project_dir, allow_hash=True)
-        if checked:
-            return checked
-        return execute(argv, ctx.project_dir)
-    if executable in {"find", "grep"}:
-        checked = _validate_paths_in_args(argv[1:], allowed_roots, cwd=ctx.project_dir, allow_hash=False)
-        if checked:
-            return checked
-        return execute(argv, ctx.project_dir)
-    if executable == "python3" and len(argv) >= 2 and argv[1].endswith("parse-transcript.py"):
-        checked = _validate_paths_in_args(argv[1:], allowed_roots, cwd=ctx.project_dir, allow_hash=False)
-        if checked:
-            return checked
-        return execute(argv, ctx.project_dir)
-    return f"Error: command {executable!r} is not allowed"
+        request = parse_read(argv)
+    except ValueError:
+        return "Error: command or arguments not allowed"
+    try:
+        result = executor(argv, ctx.project_dir) if executor is not None else read_evidence(request, ctx)
+        return result[:MAX_COMMAND_OUTPUT]
+    except Exception:
+        # Optional evidence must not fail maintenance or send local errors to a provider.
+        return UNAVAILABLE
 
 
 def _split_command(command: str) -> list[str]:
@@ -603,66 +594,6 @@ def _split_command(command: str) -> list[str]:
     lexer.commenters = ""
     lexer.escape = ""
     return list(lexer)
-
-
-def _validate_paths_in_args(args: list[str], allowed_roots: list[Path], *, cwd: Path, allow_hash: bool) -> str:
-    for arg in args:
-        if arg.startswith("-") or arg in {"*.md", "'*.md'", '"*.md"'}:
-            continue
-        if allow_hash and re.fullmatch(r"[a-fA-F0-9]{8,64}", arg):
-            continue
-        windows_drive = os.name == "nt" and re.match(r"^[a-zA-Z]:", arg)
-        if "/" not in arg and "\\" not in arg and not arg.startswith(".") and not windows_drive:
-            continue
-        path = Path(arg).expanduser()
-        if not path.is_absolute():
-            path = cwd / path
-        try:
-            resolved = path.resolve()
-        except (OSError, ValueError) as exc:
-            return f"Error: cannot resolve path {arg!r}: {exc}"
-        if not any(_is_relative_to(resolved, root) for root in allowed_roots):
-            return f"Error: path {arg!r} is outside allowed memory roots"
-    return ""
-
-
-def _is_relative_to(path: Path, root: Path) -> bool:
-    with contextlib.suppress(ValueError):
-        path.relative_to(root)
-        return True
-    return False
-
-
-def _run_restricted(argv: list[str], cwd: Path) -> str:
-    # Resolve like a shell so Windows .cmd/.bat shims are found; unresolvable
-    # names pass through and fail the same way as before.
-    argv = [shutil.which(argv[0]) or argv[0], *argv[1:]]
-    # cmd.exe can expand these characters after the path check. Native
-    # executables and POSIX commands receive their arguments literally.
-    if (
-        os.name == "nt"
-        and Path(argv[0]).suffix.lower() in {".cmd", ".bat"}
-        and any(re.search(r"[%!^]", arg) for arg in argv)
-    ):
-        return "Error: %, ! and ^ are not supported in Windows batch commands"
-    text_options = {}
-    if Path(argv[0]).stem.lower() == "memsearch":
-        text_options = {"encoding": "utf-8", "errors": "strict"}
-    try:
-        result = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            **text_options,
-            cwd=str(cwd),
-            env={**os.environ, "MEMSEARCH_NO_WATCH": "1"},
-            timeout=15,
-            check=False,
-        )
-    except Exception as e:
-        return f"Error: {e}"
-    output = (result.stdout or result.stderr or "").strip()
-    return output[:MAX_COMMAND_OUTPUT]
 
 
 def _parse_task_response(raw: str) -> dict[str, str]:

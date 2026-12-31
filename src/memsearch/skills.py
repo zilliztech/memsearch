@@ -29,6 +29,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from ._maintenance_reads import journal_anchors
 from .config import MemSearchConfig, PluginMemoryToSkillConfig, config_to_dict
 from .maintenance import (
     MAX_PROMPT_CHARS,
@@ -165,6 +166,7 @@ def _build_distill_prompt(
         ctx.input_dir,
         budget=journal_budget,
     )
+    ctx.anchors = journal_anchors(journals)
     prompt = f"""{template}
 
 ## Existing skills (you may revise these)
