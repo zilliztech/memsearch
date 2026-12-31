@@ -365,6 +365,17 @@ class MilvusStore:
         )
         return {r["chunk_hash"] for r in results}
 
+    def headings_by_source(self, source: str) -> dict[str, tuple[str, int]]:
+        """Return the stored heading and level of each chunk for a given source file."""
+        self._require_collection()
+        escaped = _escape_filter_value(source)
+        results = self._connected_client().query(
+            collection_name=self._collection,
+            filter=f'source == "{escaped}"',
+            output_fields=["chunk_hash", "heading", "heading_level"],
+        )
+        return {r["chunk_hash"]: (r.get("heading", ""), r.get("heading_level", 0)) for r in results}
+
     def indexed_sources(self) -> set[str]:
         """Return all distinct source values in the collection."""
         self._require_collection()

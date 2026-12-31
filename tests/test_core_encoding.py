@@ -37,6 +37,9 @@ class RecordingStore:
     def hashes_by_source(self, source: str) -> set[str]:
         return set()
 
+    def headings_by_source(self, source: str) -> dict[str, tuple[str, int]]:
+        return {}
+
     def delete_by_hashes(self, hashes: list[str]) -> None:
         pass
 

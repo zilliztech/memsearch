@@ -506,6 +506,9 @@ class _RecordingStore:
     def hashes_by_source(self, source: str) -> set[str]:
         return {row["chunk_hash"] for row in self.by_source.get(source, [])}
 
+    def headings_by_source(self, source: str) -> dict[str, tuple[str, int]]:
+        return {row["chunk_hash"]: (row["heading"], row["heading_level"]) for row in self.by_source.get(source, [])}
+
     def delete_by_hashes(self, hashes: list[str]) -> None:
         doomed = set(hashes)
         for source, rows in self.by_source.items():

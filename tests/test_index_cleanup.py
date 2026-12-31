@@ -44,6 +44,12 @@ class InMemoryStore:
     def hashes_by_source(self, source: str) -> set[str]:
         return {record["chunk_hash"] for record in self._records_by_source.get(source, [])}
 
+    def headings_by_source(self, source: str) -> dict[str, tuple[str, int]]:
+        return {
+            record["chunk_hash"]: (record["heading"], record["heading_level"])
+            for record in self._records_by_source.get(source, [])
+        }
+
     def delete_by_hashes(self, hashes: list[str]) -> None:
         stale = set(hashes)
         for source, records in list(self._records_by_source.items()):
