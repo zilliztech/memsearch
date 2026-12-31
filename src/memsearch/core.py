@@ -210,14 +210,18 @@ class MemSearch:
 
         # Compute composite chunk IDs (matching OpenClaw format)
         chunk_ids = {compute_chunk_id(c.source, c.start_line, c.end_line, c.content_hash, model) for c in chunks}
-        old_ids = self._store.hashes_by_source(source)
+        old_headings = self._store.headings_by_source(source)
+        old_ids = set(old_headings)
 
         if not force:
-            # Only embed chunks whose ID doesn't already exist
+            # Only embed chunks whose ID doesn't already exist. Later chunks of a
+            # long section keep the same ID when its heading changes, so compare
+            # the stored heading too.
             chunks = [
                 c
                 for c in chunks
-                if compute_chunk_id(c.source, c.start_line, c.end_line, c.content_hash, model) not in old_ids
+                if old_headings.get(compute_chunk_id(c.source, c.start_line, c.end_line, c.content_hash, model))
+                != (_stored_heading(c.heading), c.heading_level)
             ]
 
         # Keep the previous index if embedding or storing replacements fails.
@@ -513,6 +517,10 @@ def _source_under_any_root(source: str, roots: list[Path]) -> bool:
     return False
 
 
+def _stored_heading(heading: str) -> str:
+    return heading.encode()[:HEADING_MAX_BYTES].decode(errors="ignore")
+
+
 def _records_for_chunks(chunks: list[Chunk], embeddings: list[list[float]], model: str) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for chunk, embedding in zip(chunks, embeddings, strict=True):
@@ -530,7 +538,7 @@ def _records_for_chunks(chunks: list[Chunk], embeddings: list[list[float]], mode
                 "content": chunk.content,
                 "source": chunk.source,
                 # The full heading line stays in content; an oversized value would reject the whole batch.
-                "heading": chunk.heading.encode()[:HEADING_MAX_BYTES].decode(errors="ignore"),
+                "heading": _stored_heading(chunk.heading),
                 "heading_level": chunk.heading_level,
                 "start_line": chunk.start_line,
                 "end_line": chunk.end_line,
