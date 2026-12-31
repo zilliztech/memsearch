@@ -16,6 +16,17 @@ evaluation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evaluation)
 
 
+def test_read_jsonl_preserves_unicode_separators_in_content(tmp_path):
+    path = tmp_path / "corpus_zh.jsonl"
+    rows = [
+        {"chunk_id": "a", "content": "记忆\u2028检索"},
+        {"chunk_id": "b", "content": "first\u2029second\u0085last"},
+    ]
+    path.write_text("\n\n".join(json.dumps(row, ensure_ascii=False) for row in rows), encoding="utf-8")
+
+    assert evaluation.read_jsonl(path, "chunk_id") == {"a": rows[0], "b": rows[1]}
+
+
 def test_multihop_recall_is_fraction_of_gold_not_hit_rate():
     result = evaluation.metrics(["irrelevant", "a", "other"], ["a", "b"])
     assert result["recall_at_1"] == 0
