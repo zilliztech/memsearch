@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
   symlinkSync,
@@ -97,6 +98,46 @@ test("getMemsearchDir: defaults to <projectDir>/.memsearch", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("agent_end captures a short follow-up and its reply without replaying the previous turn", async () => {
+  const home = mkdtempSync(join(tmpdir(), "memsearch-short-turn-"));
+  try {
+    await withEnvAsync({ HOME: home, MEMSEARCH_DIR: undefined, MEMSEARCH_NO_WATCH: undefined }, async () => {
+      // The stub runner returns no summary, so the journal contains the actual turn text.
+      const end = registerPluginHooks().get("agent_end")!;
+      const ctx = { agentId: "main", workspaceDir: home };
+      const earlier = [
+        { role: "user", content: "Which release was deployed yesterday?" },
+        { role: "assistant", content: "Yesterday we deployed the winter release." },
+      ];
+      const reply = "The canary finished and the new release is now live in all regions.";
+      const capture = (messages: unknown[]) => end({ success: true, messages }, ctx);
+      await capture([...earlier, { role: "user", content: "继续" }, { role: "assistant", content: reply }]);
+      await capture([
+        { message: { role: "user", content: [{ type: "text", text: "Try again" }] } },
+        { role: "assistant", content: "Checking the canary." },
+        { role: "toolResult", content: "internal tool output" },
+        { role: "user", content: [{ type: "tool_result", content: "wrapped tool output" }] },
+        { message: { role: "assistant", content: reply } },
+      ]);
+      // A trivial follow-up still fails the overall minimum, regardless of the history.
+      await capture([...earlier, { role: "user", content: "ok" }, { role: "assistant", content: "Done." }]);
+
+      const injected = "Recent memories (use memory_search for full search):\n- Earlier result";
+      await capture([...earlier, { role: "user", content: injected }, { role: "assistant", content: reply }]);
+      await capture([...earlier, { role: "user", content: injected + "\n\nGo" }, { role: "assistant", content: reply }]);
+
+      const dir = join(home, ".memsearch", "memory");
+      const journal = readdirSync(dir).filter(f => f.endsWith(".md")).sort()
+        .map(f => readFileSync(join(dir, f), "utf8")).join("\n");
+      assert.deepEqual(journal.match(/^\[(?:User|Assistant)\]: .+$/gm), [
+        "[User]: 继续", `[Assistant]: ${reply}`,
+        "[User]: Try again", "[Assistant]: Checking the canary.", `[Assistant]: ${reply}`,
+        "[User]: Go", `[Assistant]: ${reply}`,
+      ]);
+    });
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test("agent_end uses hook context before any tool factory and emits a usable named-profile anchor", async () => {

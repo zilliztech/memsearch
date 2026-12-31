@@ -196,10 +196,6 @@ function tailTruncate(text: string, maxChars: number): string {
 }
 
 /**
- * Extract the last user+assistant turn from an array of messages.
- * Returns a formatted string or null if no valid turn found.
- */
-/**
  * Strip injected memory context from a user message.
  * OpenClaw injects "Recent memories (use memory_search for full search):" blocks
  * and "Conversation info (untrusted metadata):" blocks into user messages.
@@ -215,45 +211,29 @@ function stripInjectedContext(text: string): string {
   return cleaned.trim();
 }
 
+/** The last user message delimits the turn, even when the prompt is short. */
 function extractLastTurn(messages: any[]): string | null {
-  // Find the last real user message (not tool_result, not empty)
-  let lastUserIdx = -1;
+  const replies: string[] = [];
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     const role = msg?.role || msg?.message?.role;
-    if (role === "user") {
-      const content = msg?.content || msg?.message?.content;
-      const text = extractText(content);
-      if (text.length > 10) {
-        lastUserIdx = i;
-        break;
-      }
-    }
-  }
-
-  if (lastUserIdx === -1) return null;
-
-  const parts: string[] = [];
-  for (let i = lastUserIdx; i < messages.length; i++) {
-    const msg = messages[i];
-    const role = msg?.role || msg?.message?.role;
     const content = msg?.content || msg?.message?.content;
-    let text = extractText(content);
-
-    if (!text || text.length < 5) continue;
-
-    if (role === "user") {
-      // Strip injected memory context — only capture the user's actual message
-      text = stripInjectedContext(text);
-      if (!text || text.length < 5) continue;
-      parts.push(`[User]: ${text}`);
-    } else if (role === "assistant") {
-      parts.push(`[Assistant]: ${tailTruncate(text, 3000)}`);
+    if (role === "assistant") {
+      const text = extractText(content);
+      if (text.length >= 5) replies.push(`[Assistant]: ${tailTruncate(text, 3000)}`);
+      continue;
     }
-  }
+    if (role !== "user") continue;
+    // Tool results can be carried in a user envelope within the same turn.
+    if (Array.isArray(content) && content.length > 0 && content.every(c => c?.type === "tool_result")) {
+      continue;
+    }
 
-  if (parts.length === 0) return null;
-  return parts.join("\n\n");
+    const prompt = stripInjectedContext(extractText(content));
+    if (!prompt) return null;
+    return [`[User]: ${prompt}`, ...replies.reverse()].join("\n\n");
+  }
+  return null;
 }
 
 /**

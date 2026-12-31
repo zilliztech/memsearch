@@ -138,37 +138,25 @@ function stripInjectedContext(text) {
   return cleaned.trim();
 }
 function extractLastTurn(messages) {
-  let lastUserIdx = -1;
+  const replies = [];
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     const role = msg?.role || msg?.message?.role;
-    if (role === "user") {
-      const content = msg?.content || msg?.message?.content;
-      const text = extractText(content);
-      if (text.length > 10) {
-        lastUserIdx = i;
-        break;
-      }
-    }
-  }
-  if (lastUserIdx === -1) return null;
-  const parts = [];
-  for (let i = lastUserIdx; i < messages.length; i++) {
-    const msg = messages[i];
-    const role = msg?.role || msg?.message?.role;
     const content = msg?.content || msg?.message?.content;
-    let text = extractText(content);
-    if (!text || text.length < 5) continue;
-    if (role === "user") {
-      text = stripInjectedContext(text);
-      if (!text || text.length < 5) continue;
-      parts.push(`[User]: ${text}`);
-    } else if (role === "assistant") {
-      parts.push(`[Assistant]: ${tailTruncate(text, 3e3)}`);
+    if (role === "assistant") {
+      const text = extractText(content);
+      if (text.length >= 5) replies.push(`[Assistant]: ${tailTruncate(text, 3e3)}`);
+      continue;
     }
+    if (role !== "user") continue;
+    if (Array.isArray(content) && content.length > 0 && content.every((c) => c?.type === "tool_result")) {
+      continue;
+    }
+    const prompt = stripInjectedContext(extractText(content));
+    if (!prompt) return null;
+    return [`[User]: ${prompt}`, ...replies.reverse()].join("\n\n");
   }
-  if (parts.length === 0) return null;
-  return parts.join("\n\n");
+  return null;
 }
 function envWithOverrides(overrides) {
   const env = {};
