@@ -151,12 +151,15 @@ class OpenCodeTurn:
             )
             for m in assistants
         )
-        if self.outcome in {"failed", "interrupted"}:
-            return "discarded"
         final = assistants[-1] if assistants else {}
         # A failed final assistant can retain a nominal finish reason. Earlier
         # failed attempts may be followed by a successfully recovered response.
         failed = final.get("error") is not None or final.get("finish") == "error"
+        answered = settled and not failed and final.get("finish") in {"stop", "length", "content-filter"}
+        if self.outcome in {"failed", "interrupted"}:
+            # OpenCode emits one idle for the whole queue. A failure on the last
+            # prompt cannot undo settled replies followed by another user message.
+            return "complete" if self.followed_by_user and answered else "discarded"
         # Officially migrated V2 projections have completed timestamps but no
         # streamed timestamp or idle row. In the pinned V2 runner, visible text
         # starts the step before streamed is persisted, then completion follows.
@@ -168,13 +171,7 @@ class OpenCodeTurn:
             )
             and any(p.get("type") == "text" and p.get("text", "").strip() for p in final.get("content", []))
         )
-        if (
-            assistants
-            and settled
-            and not failed
-            and final.get("finish") in {"stop", "length", "content-filter"}
-            and (self.outcome == "succeeded" or imported)
-        ):
+        if answered and (self.outcome == "succeeded" or imported):
             return "complete"
         if settled and failed and self.outcome == "succeeded":
             return "discarded"
