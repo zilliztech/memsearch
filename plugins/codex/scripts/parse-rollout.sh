@@ -17,7 +17,8 @@
 # Tool calls and tool results are skipped so the summarizer works from a clean
 # User/Assistant transcript instead of structured execution metadata.
 #
-# Usage: bash parse-rollout.sh <rollout_path>
+# Usage: bash parse-rollout.sh <rollout_path> [--with-question]
+# For Stop, prefix a nonempty transcript with one line for the latest user question.
 
 set -euo pipefail
 
@@ -259,7 +260,7 @@ def has_later_user_message(records, index):
             return True
     return False
 
-def format_turn(lines):
+def format_turn(lines, with_question):
     """Format a turn into structured text for LLM summarization."""
     records = [normalize_record(raw_line) for raw_line in lines]
     messages = []
@@ -302,6 +303,9 @@ def format_turn(lines):
         return ""
 
     output = ["=== Transcript of a conversation between User and Codex CLI ==="]
+    if with_question:
+        question = next((m["text"] for m in reversed(messages) if m["role"] == "user"), "")
+        output.insert(0, question.partition("\n")[0][:200])
     for message in messages:
         prefix = "[User]: " if message["role"] == "user" else "[Codex]: "
         output.append(prefix + message["text"])
@@ -328,11 +332,11 @@ if start_idx is None:
     sys.exit(0)
 
 last_turn = lines[start_idx:]
-formatted = format_turn(last_turn)
+formatted = format_turn(last_turn, sys.argv[2] == "--with-question")
 
 if not formatted.strip():
     print("(empty turn)")
     sys.exit(0)
 
 print(formatted)
-' "$ROLLOUT_PATH"
+' "$ROLLOUT_PATH" "${2:-}"

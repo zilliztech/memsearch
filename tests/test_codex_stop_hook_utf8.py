@@ -153,8 +153,6 @@ def test_codex_stop_worker_fallback_summary_preserves_utf8(tmp_path: Path) -> No
 
 
 def test_codex_stop_hook_filters_host_envelope_from_journal(tmp_path: Path) -> None:
-    project_dir = tmp_path / "project"
-    project_dir.mkdir()
     rollout = tmp_path / "rollout.jsonl"
     host_envelope = (
         "# AGENTS.md instructions\n\n"
@@ -203,6 +201,29 @@ def test_codex_stop_hook_filters_host_envelope_from_journal(tmp_path: Path) -> N
     ]
     rollout.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
 
+    journal = _capture_stop_journal(tmp_path, rollout)
+    assert "AGENTS.md instructions" not in journal
+    assert "environment_context" not in journal
+    assert "[User]: Remember the synthetic orchard marker." in journal
+    assert "[Codex]: The synthetic orchard marker is recorded." in journal
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_codex_stop_fallback_pairs_final_answer_with_current_rollout_question(tmp_path: Path, resumed: bool) -> None:
+    fixtures = Path("tests/fixtures")
+    previous = (fixtures / "codex_rollout_old.jsonl").read_bytes() if resumed else b""
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_bytes(previous + (fixtures / "codex_rollout_0_153.jsonl").read_bytes())
+
+    journal = _capture_stop_journal(tmp_path, rollout, last_assistant_message="Current answer.")
+    assert "- User asked: First block.\n- Codex: Current answer." in journal
+    assert "Repeat the marker twice." not in journal
+    assert "environment_context" not in journal
+
+
+def _capture_stop_journal(tmp_path: Path, rollout: Path, **hook_fields: str) -> str:
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     _write_executable(fake_bin / "codex", "#!/usr/bin/env bash\nexit 0\n")
@@ -228,6 +249,7 @@ def test_codex_stop_hook_filters_host_envelope_from_journal(tmp_path: Path) -> N
                 "cwd": str(project_dir),
                 "transcript_path": str(rollout),
                 "session_id": "synthetic-host-envelope",
+                **hook_fields,
             }
         ),
         env=env,
@@ -247,7 +269,4 @@ def test_codex_stop_hook_filters_host_envelope_from_journal(tmp_path: Path) -> N
         time.sleep(0.05)
 
     assert journal.endswith("\n\n"), "capture worker did not finish writing the journal entry"
-    assert "AGENTS.md instructions" not in journal
-    assert "environment_context" not in journal
-    assert "[User]: Remember the synthetic orchard marker." in journal
-    assert "[Codex]: The synthetic orchard marker is recorded." in journal
+    return journal

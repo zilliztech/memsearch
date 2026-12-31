@@ -323,30 +323,15 @@ if [ -n "$TRANSCRIPT_PATH" ] && [ -f "$TRANSCRIPT_PATH" ]; then
     exit 0
   fi
 
-  USER_QUESTION=$(python3 -c "
-import json, sys
-last_q = ''
-with open(sys.argv[1]) as f:
-    for line in f:
-        try:
-            obj = json.loads(line)
-            if obj.get('type') == 'event_msg':
-                p = obj.get('payload', {})
-                if p.get('type') == 'user_message':
-                    msg = p.get('message', '').strip()
-                    if msg:
-                        last_q = msg
-        except:
-            pass
-# Truncate to first line, max 200 chars
-first_line = last_q.split('\n')[0][:200] if last_q else ''
-print(first_line)
-" "$TRANSCRIPT_PATH" 2>/dev/null || true)
-
   # Parse the last turn before returning. Codex may clean up transient rollout
   # files as soon as the hook completes, so the detached worker should work
   # from cached content instead of reopening the transcript path later.
-  PARSED=$("$SCRIPT_DIR/../scripts/parse-rollout.sh" "$TRANSCRIPT_PATH" 2>/dev/null || true)
+  PARSED=$("$SCRIPT_DIR/../scripts/parse-rollout.sh" "$TRANSCRIPT_PATH" --with-question 2>/dev/null || true)
+  # Single-line results are empty-turn markers. Keep them intact.
+  if [[ "$PARSED" == *$'\n'* ]]; then
+    USER_QUESTION="${PARSED%%$'\n'*}"
+    PARSED="${PARSED#*$'\n'}"
+  fi
 fi
 
 if [ -z "$USER_QUESTION" ]; then
