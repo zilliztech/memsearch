@@ -152,6 +152,21 @@ def test_skips_plugin_injected_user_messages(tmp_path: Path) -> None:
     assert "[User]: Real question?" in result.stdout
 
 
+def test_renders_goal_continuation_message(tmp_path: Path) -> None:
+    db = _write_session(
+        tmp_path,
+        [
+            _turn_start(2, 1),
+            _user("<goal_round>Port the parser.</goal_round>", 2, source_kind="goal"),
+            _assistant("Parser ported.", 2, 3),
+            _turn_end(2, 4),
+        ],
+    )
+    result = _run(db)
+    assert result.returncode == 0, result.stderr
+    assert "[User]: <goal_round>Port the parser.</goal_round>" in result.stdout
+
+
 def test_target_turn_with_context(tmp_path: Path) -> None:
     db = _write_session(
         tmp_path,
