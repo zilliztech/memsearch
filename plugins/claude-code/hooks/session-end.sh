@@ -4,6 +4,8 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
+flush_session_summary detach
+
 ( run_maintenance ) </dev/null &>/dev/null &
 
 stop_watch

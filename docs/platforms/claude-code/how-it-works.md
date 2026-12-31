@@ -166,6 +166,12 @@ Step by step:
 
 6. **Backend-specific indexing** -- Server runs `memsearch index` immediately after capture. Lite does not terminate or launch an index from Stop; the next SessionStart one-shot indexes newly captured memory without repeatedly restarting a slow full index.
 
+### Session summaries
+
+Set `memsearch config set plugins.claude-code.summarize.mode session` to batch the native or configured provider's calls. The default is `turn`. In session mode, each Stop writes a turn anchor to the journal. PreCompact summarizes pending turns before compaction. SessionEnd hands remaining turns to a background worker so a slow model call can finish after the session exits. Each summary carries the transcript anchors of its contributing turns.
+
+The plugin keeps turn IDs and completion state in `.memsearch/.session-summaries/`. A failed model call leaves the turn IDs pending. A later boundary can retry while the original transcript is available. The journal contains the anchors and successful summaries.
+
 ### SessionEnd -- Cleanup
 
 Runs asynchronously when the session exits. It calls `stop_watch` to terminate the Server `memsearch watch` process and clean up the PID file, then cleans up plugin-owned background index processes, including a Lite one-shot that is still running.

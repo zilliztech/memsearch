@@ -230,6 +230,16 @@ class PluginPlatformConfig:
 
 
 @dataclass
+class PluginClaudeCodeSummarizeConfig(PluginSummarizeConfig):
+    mode: str = "turn"
+
+
+@dataclass
+class PluginClaudeCodeConfig(PluginPlatformConfig):
+    summarize: PluginClaudeCodeSummarizeConfig = field(default_factory=PluginClaudeCodeSummarizeConfig)
+
+
+@dataclass
 class PluginPiSummarizeConfig(PluginSummarizeConfig):
     """Pi summarization settings."""
 
@@ -272,6 +282,7 @@ class PluginOpenCodeConfig(PluginPlatformConfig):
 
 # Platforms whose config table is richer than the shared ``PluginPlatformConfig``.
 _PLATFORM_CONFIG_CLASSES: dict[str, type[PluginPlatformConfig]] = {
+    "claude_code": PluginClaudeCodeConfig,
     "opencode": PluginOpenCodeConfig,
     "pi": PluginPiConfig,
 }
@@ -284,7 +295,7 @@ class PluginsConfig:
     Python field names use underscores where TOML keys use hyphens.
     """
 
-    claude_code: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
+    claude_code: PluginClaudeCodeConfig = field(default_factory=PluginClaudeCodeConfig)
     codex: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)
     opencode: PluginOpenCodeConfig = field(default_factory=PluginOpenCodeConfig)
     openclaw: PluginPlatformConfig = field(default_factory=PluginPlatformConfig)

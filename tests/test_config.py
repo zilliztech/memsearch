@@ -279,6 +279,17 @@ def test_set_get_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert get_config_value("milvus.uri", cfg) == "http://roundtrip:19530"
 
 
+def test_claude_summary_mode_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    cfg_path = tmp_path / "config.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
+    monkeypatch.chdir(tmp_path)
+    key = "plugins.claude-code.summarize.mode"
+    assert get_config_value(key) == "turn"
+    set_config_value(key, "session")
+    assert get_config_value(key, resolve_config()) == "session"
+    assert not hasattr(resolve_config().plugins.codex.summarize, "mode")
+
+
 def test_plugin_summarize_model_config_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Plugin summarize models should be addressable by platform dotted keys."""
     cfg_path = tmp_path / "config.toml"
