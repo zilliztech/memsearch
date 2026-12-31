@@ -273,3 +273,72 @@ async def test_compact_chunks_rejects_prompt_without_chunks_placeholder() -> Non
 async def test_compact_chunks_rejects_unknown_provider() -> None:
     with pytest.raises(ValueError, match="Unknown LLM provider"):
         await compact_module.compact_chunks([{"content": "x"}], llm_provider="unknown")
+
+
+@pytest.mark.asyncio
+async def test_summarize_text_forwards_api_key_and_base_url_for_anthropic(monkeypatch) -> None:
+    import sys
+    import types
+
+    captured: dict[str, object] = {}
+
+    class FakeMessages:
+        async def create(self, **kwargs):
+            return types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text="ok")])
+
+    class FakeAsyncAnthropic:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.messages = FakeMessages()
+
+    monkeypatch.setenv("TEST_ANTHROPIC_KEY", "sk-test-anthropic")
+    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(AsyncAnthropic=FakeAsyncAnthropic))
+
+    result = await compact_module.summarize_text(
+        "note",
+        llm_provider="anthropic",
+        api_key="env:TEST_ANTHROPIC_KEY",
+        base_url="https://anthropic.example.invalid",
+    )
+    assert result == "ok"
+    assert captured == {
+        "api_key": "sk-test-anthropic",
+        "base_url": "https://anthropic.example.invalid",
+    }
+
+
+@pytest.mark.asyncio
+async def test_summarize_text_forwards_api_key_and_base_url_for_gemini(monkeypatch) -> None:
+    import sys
+    import types
+
+    captured: dict[str, object] = {}
+
+    class FakeModels:
+        async def generate_content(self, **kwargs):
+            return types.SimpleNamespace(text="ok")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.aio = types.SimpleNamespace(models=FakeModels())
+
+    genai_mod = types.ModuleType("google.genai")
+    genai_mod.Client = FakeClient
+    google_mod = types.ModuleType("google")
+    google_mod.genai = genai_mod
+    monkeypatch.setenv("TEST_GEMINI_KEY", "sk-test-gemini")
+    monkeypatch.setitem(sys.modules, "google", google_mod)
+    monkeypatch.setitem(sys.modules, "google.genai", genai_mod)
+
+    result = await compact_module.summarize_text(
+        "note",
+        llm_provider="gemini",
+        api_key="env:TEST_GEMINI_KEY",
+        base_url="https://gemini.example.invalid",
+    )
+    assert result == "ok"
+    assert captured == {
+        "api_key": "sk-test-gemini",
+        "http_options": {"base_url": "https://gemini.example.invalid"},
+    }
