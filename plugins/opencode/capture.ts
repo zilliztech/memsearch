@@ -9,6 +9,9 @@ import { scopeArgs, type Scope } from "./scope.ts";
 export interface Batch { initialize: boolean; maintenance: boolean }
 export type BatchRunner = (batch: Batch, signal: AbortSignal) => Promise<void | { pending: boolean }>;
 
+const PENDING_WARNING = "[memsearch] Some memories are still being summarized or indexed; recall results may be incomplete.";
+const PAUSED_WARNING = "[memsearch] Background capture paused during recall; it resumes automatically.";
+
 class PythonEnvironmentError extends Error {
   constructor() {
     super("[memsearch] MemSearch is unavailable in the helper's Python environment. Set MEMSEARCH_PYTHON to the Python executable in the environment containing MemSearch, or install uv to enable the automatic fallback.");
@@ -32,8 +35,7 @@ export class CaptureCoordinator {
   error = "";
   get ready() { return this.initialized; }
   get status() {
-    return this.error || (this.summariesPending
-      ? "[memsearch] Some memories are still being summarized or indexed; recall results may be incomplete." : "");
+    return this.error || (this.summariesPending ? PENDING_WARNING : "");
   }
   private readonly execute: BatchRunner;
   constructor(execute: BatchRunner) { this.execute = execute; }
@@ -134,8 +136,7 @@ export class CaptureCoordinator {
           await work; // Release the helper's project lock before querying.
         }
       }
-      const warning = this.status || (interrupted || this.requested
-        ? "[memsearch] Some memories are still being summarized or indexed; recall results may be incomplete." : "");
+      const warning = this.status || (interrupted || this.requested ? PAUSED_WARNING : "");
       return query(warning);
     })();
     const settled = operation.then(() => {}, () => {});
