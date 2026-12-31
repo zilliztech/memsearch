@@ -705,11 +705,77 @@ exit 0
     assert "collection: project_collection" in status
     assert "ERROR: VOYAGE_API_KEY not set" not in status
     assert sum(call.startswith("config list --resolved --json-output --default-collection ") for call in calls) == 1
-    assert calls.count(next(call for call in calls if call.startswith("config get milvus.collection"))) == 1
-    assert not any(
-        call.startswith("config get ") and not call.startswith("config get milvus.collection") for call in calls
-    )
+    assert not any(call.startswith("config get ") for call in calls)
     assert not any(call.startswith("skills status ") for call in calls)
+
+
+def test_claude_session_start_reuses_default_collection_support_for_watch(tmp_path: Path) -> None:
+    script = Path("plugins/claude-code/hooks/session-start.sh")
+    home = tmp_path / "home"
+    fake_bin = tmp_path / "bin"
+    memsearch_dir = tmp_path / ".memsearch"
+    call_log = tmp_path / "memsearch-calls.txt"
+    watch_started = tmp_path / "watch-started.txt"
+    home.mkdir()
+    fake_bin.mkdir()
+    memsearch_dir.mkdir()
+    (home / ".memsearch").mkdir()
+    (home / ".memsearch" / "config.toml").write_text("", encoding="utf-8")
+
+    fake_memsearch = fake_bin / "memsearch"
+    fake_memsearch.write_text(
+        """#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$MEMSEARCH_CALL_LOG"
+if [ "$1" = "config" ] && [ "$2" = "list" ]; then
+  echo '{"embedding":{"provider":"onnx","model":"bge-m3"},"milvus":{"uri":"http://localhost:19530","collection":"project_collection"}}'
+  exit 0
+fi
+if [ "$1" = "watch" ]; then
+  printf '%s\n' "$*" > "$MEMSEARCH_WATCH_STARTED"
+  exit 0
+fi
+if [ "$1" = "--version" ]; then
+  echo "memsearch, version 0.4.31"
+  exit 0
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    fake_memsearch.chmod(0o755)
+
+    fake_curl = fake_bin / "curl"
+    fake_curl.write_text("""#!/usr/bin/env bash\necho '{"info":{"version":"0.4.31"}}'\n""", encoding="utf-8")
+    fake_curl.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "CLAUDE_PROJECT_DIR": str(tmp_path),
+        "MEMSEARCH_DIR": str(memsearch_dir),
+        "MEMSEARCH_CALL_LOG": str(call_log),
+        "MEMSEARCH_WATCH_STARTED": str(watch_started),
+    }
+
+    result = subprocess.run(
+        ["bash", str(script)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+
+    status = json.loads(result.stdout)["systemMessage"]
+    assert "collection: project_collection" in status
+    deadline = time.monotonic() + 5.0
+    while not watch_started.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert watch_started.exists()
+    calls = call_log.read_text(encoding="utf-8").splitlines()
+    assert sum(call.startswith("config list --resolved --json-output --default-collection ") for call in calls) == 1
+    assert not any(call.startswith("config get ") for call in calls)
+    assert any(call.startswith("watch ") and "--default-collection " in call for call in calls)
 
 
 def test_claude_session_start_falls_back_for_older_cli(tmp_path: Path) -> None:
