@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 import logging
 import operator
+import re
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -26,12 +27,44 @@ def _escape_filter_value(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+_VERSION_RE = re.compile(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)$")
+
+
+def _milvus_lite_version() -> tuple[tuple[int, int, int], bool] | None:
+    """Return ``((major, minor, patch), is_prerelease)`` for installed milvus-lite."""
+    try:
+        raw = importlib.metadata.version("milvus-lite").strip()
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    match = _VERSION_RE.match(raw)
+    if match is None:
+        return None
+    triple = (int(match.group(1)), int(match.group(2) or 0), int(match.group(3) or 0))
+    suffix = match.group(4).lower()
+    is_prerelease = any(tag in suffix for tag in ("a", "b", "rc", "dev"))
+    return triple, is_prerelease
+
+
 def _milvus_lite_major() -> int | None:
     """Major version of the installed milvus-lite, or None if it cannot be read."""
-    try:
-        return int(importlib.metadata.version("milvus-lite").split(".")[0])
-    except (importlib.metadata.PackageNotFoundError, ValueError):
-        return None
+    parsed = _milvus_lite_version()
+    return parsed[0][0] if parsed is not None else None
+
+
+def _has_unordered_lite_iterator() -> bool:
+    """Return True for Milvus Lite 3.x releases affected by milvus-lite#366.
+
+    Milvus Lite 3.1.1 and 3.2.0 can return query_iterator pages in storage order
+    rather than primary-key order, causing pymilvus's ``pk > last_id`` cursor to
+    drop or duplicate rows. Fixed in milvus-lite 3.2.1.
+    """
+    parsed = _milvus_lite_version()
+    if parsed is None:
+        return False
+    triple, is_prerelease = parsed
+    if triple[0] != 3:
+        return False
+    return triple < (3, 2, 1) or (triple == (3, 2, 1) and is_prerelease)
 
 
 def _non_negative_integer(value: Any) -> int:
@@ -75,6 +108,8 @@ def _local_open_error_message(exc: Exception, resolved: str, major: int | None) 
 
 
 # Milvus limits VARCHAR values by UTF-8 bytes, not characters.
+CONTENT_MAX_BYTES = 65535
+SOURCE_MAX_BYTES = 1024
 HEADING_MAX_BYTES = 1024
 
 
@@ -155,9 +190,11 @@ class MilvusStore:
         )
         schema.add_field(field_name="chunk_hash", datatype=DataType.VARCHAR, max_length=64, is_primary=True)
         schema.add_field(field_name="embedding", datatype=DataType.FLOAT_VECTOR, dim=self._dimension)
-        schema.add_field(field_name="content", datatype=DataType.VARCHAR, max_length=65535, enable_analyzer=True)
+        schema.add_field(
+            field_name="content", datatype=DataType.VARCHAR, max_length=CONTENT_MAX_BYTES, enable_analyzer=True
+        )
         schema.add_field(field_name="sparse_vector", datatype=DataType.SPARSE_FLOAT_VECTOR)
-        schema.add_field(field_name="source", datatype=DataType.VARCHAR, max_length=1024)
+        schema.add_field(field_name="source", datatype=DataType.VARCHAR, max_length=SOURCE_MAX_BYTES)
         schema.add_field(field_name="heading", datatype=DataType.VARCHAR, max_length=HEADING_MAX_BYTES)
         schema.add_field(field_name="heading_level", datatype=DataType.INT64)
         schema.add_field(field_name="start_line", datatype=DataType.INT64)
@@ -334,6 +371,11 @@ class MilvusStore:
             ) from exc
         return row_count == 0
 
+    # Worst-case full row is ~68 KiB (content + source + heading + metadata).
+    # 50 rows keeps each RPC below the 4 MiB default gRPC receive limit.
+    _QUERY_BATCH_SIZE: ClassVar[int] = 50
+    _METADATA_QUERY_BATCH_SIZE: ClassVar[int] = 1000
+
     _QUERY_FIELDS: ClassVar[list[str]] = [
         "content",
         "source",
@@ -344,34 +386,68 @@ class MilvusStore:
         "end_line",
     ]
 
+    def _iter_query(
+        self,
+        *,
+        filter_expr: str,
+        output_fields: list[str],
+        batch_size: int,
+    ) -> list[dict[str, Any]]:
+        """Page through query results to avoid window caps and gRPC size limits."""
+        client = self._connected_client()
+        query_iterator = getattr(client, "query_iterator", None)
+        if not callable(query_iterator) or (self._is_lite and _has_unordered_lite_iterator()):
+            return client.query(
+                collection_name=self._collection,
+                filter=filter_expr,
+                output_fields=output_fields,
+            )
+
+        iterator = query_iterator(
+            collection_name=self._collection,
+            batch_size=batch_size,
+            filter=filter_expr,
+            output_fields=output_fields,
+            reduce_stop_for_best=False,
+        )
+        rows: list[dict[str, Any]] = []
+        try:
+            while True:
+                batch = iterator.next()
+                if not batch:
+                    break
+                rows.extend(batch)
+        finally:
+            iterator.close()
+        return rows
+
     def query(self, *, filter_expr: str = "") -> list[dict[str, Any]]:
         """Retrieve chunks by scalar filter (no vector needed)."""
         self._require_collection()
-        kwargs: dict[str, Any] = {
-            "collection_name": self._collection,
-            "output_fields": self._QUERY_FIELDS,
-            "filter": filter_expr if filter_expr else 'chunk_hash != ""',
-        }
-        return self._connected_client().query(**kwargs)
+        return self._iter_query(
+            filter_expr=filter_expr if filter_expr else 'chunk_hash != ""',
+            output_fields=self._QUERY_FIELDS,
+            batch_size=self._QUERY_BATCH_SIZE,
+        )
 
     def hashes_by_source(self, source: str) -> set[str]:
         """Return all chunk_hash values for a given source file."""
         self._require_collection()
         escaped = _escape_filter_value(source)
-        results = self._connected_client().query(
-            collection_name=self._collection,
-            filter=f'source == "{escaped}"',
+        results = self._iter_query(
+            filter_expr=f'source == "{escaped}"',
             output_fields=["chunk_hash"],
+            batch_size=self._METADATA_QUERY_BATCH_SIZE,
         )
         return {r["chunk_hash"] for r in results}
 
     def indexed_sources(self) -> set[str]:
         """Return all distinct source values in the collection."""
         self._require_collection()
-        results = self._connected_client().query(
-            collection_name=self._collection,
-            filter='chunk_hash != ""',
+        results = self._iter_query(
+            filter_expr='chunk_hash != ""',
             output_fields=["source"],
+            batch_size=self._METADATA_QUERY_BATCH_SIZE,
         )
         return {r["source"] for r in results}
 
