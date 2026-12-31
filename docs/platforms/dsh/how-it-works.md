@@ -66,7 +66,7 @@ Point another supported plugin at the same project and it sees the same markdown
 
 ## Web Memory Dock
 
-Web profiles receive a compact MemSearch capsule above the composer. Expanding it provides:
+Web profiles receive a compact MemSearch capsule above the composer. It can be hidden live in **Settings → MemSearch** via `hideSkillDock`; capture and recall continue normally. Expanding it provides:
 
 - pending and installed skill candidates;
 - actions that queue a candidate for agent review or start a user-approved installation;

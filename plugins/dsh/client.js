@@ -33,6 +33,7 @@ window.__ModuleLoader__.load({
     var useEffect = React.useEffect
     var useCallback = React.useCallback
     var useRef = React.useRef
+    var useSyncExternalStore = React.useSyncExternalStore
 
     var NS = 'memsearch-skill-review'
     var CSS_TAG = 'memsearch-skill-review-css'
@@ -141,7 +142,52 @@ window.__ModuleLoader__.load({
       '.msr-md blockquote{border-left:3px solid var(--msr-border);margin:6px 0;padding:2px 12px;color:var(--msr-text-2);}' +
       '.msr-md table{border-collapse:collapse;margin:8px 0;font-size:12px;}' +
       '.msr-md th,.msr-md td{border:1px solid var(--msr-border);padding:4px 10px;}' +
-      '.msr-md th{background:var(--msr-bg-2);font-weight:600;}'
+      '.msr-md th{background:var(--msr-bg-2);font-weight:600;}' +
+      '.msr-settings{display:flex;flex-direction:column;gap:28px;width:100%;min-width:0;padding:8px 0;' +
+        'color:var(--dsw-alias-label-primary,#e2e8f0);font-family:inherit;}' +
+      '.msr-settings-title{margin:0 0 -4px;font-size:18px;line-height:28px;font-weight:500;}' +
+      '.msr-settings-desc{margin:0;font-size:13px;line-height:22px;color:var(--dsw-alias-label-secondary,#94a3b8);}' +
+      '.msr-settings-group{display:flex;flex-direction:column;gap:10px;min-width:0;}' +
+      '.msr-settings-heading{margin:0;font-size:13px;line-height:22px;font-weight:500;}' +
+      '.msr-settings-card{min-width:0;padding:0 16px;border:.5px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l1,rgba(148,163,184,.2)));' +
+        'border-radius:var(--dsw-radius-xl,12px);background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-1,#1c1f26));}' +
+      '.msr-setting-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;}' +
+      '.msr-setting-copy{min-width:0;display:flex;flex-direction:column;gap:4px;}' +
+      '.msr-setting-label{font-size:13px;line-height:22px;font-weight:500;color:var(--dsw-alias-label-primary,#e2e8f0);}' +
+      '.msr-setting-hint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#94a3b8);}' +
+      '.msr-setting-error{color:var(--dsw-alias-state-error-primary,#ef4444);}' +
+      '.msr-switch{position:relative;flex:none;width:36px;height:20px;padding:0;border:none;border-radius:999px;' +
+        'background:var(--dsw-alias-fill-tsp-secondary,#4b5563);cursor:pointer;transition:background .15s ease;}' +
+      '.msr-switch[aria-checked="true"]{background:var(--dsw-alias-brand-primary,#3b82f6);}' +
+      '.msr-switch:disabled{opacity:.5;cursor:default;}' +
+      '.msr-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#3b82f6);outline-offset:2px;}' +
+      '.msr-switch-thumb{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;' +
+        'box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s ease;}' +
+      '.msr-switch[aria-checked="true"] .msr-switch-thumb{transform:translateX(16px);}'
+
+    var LOCALE_NS = 'memsearch'
+    var LOCALE = {
+      en: {
+        'settings.nav': 'MemSearch',
+        'settings.description': 'Manage how MemSearch appears in DeepSeek Harness. Memory capture and recall are not affected by this setting.',
+        'settings.group': 'Skill candidate dock',
+        'settings.label': 'Hide the skill candidate dock',
+        'settings.hint': 'Hide the MemSearch strip above the composer used to review skill candidates. Capture, recall, and the memory-recall skill keep working.',
+        'settings.loading': 'Loading settings…',
+        'settings.unavailable': 'Settings are unavailable.',
+        'settings.error': 'Could not save this setting. Try again.',
+      },
+      zh: {
+        'settings.nav': 'MemSearch',
+        'settings.description': '管理 MemSearch 在 DeepSeek Harness 中的显示方式。记忆采集与检索不受此设置影响。',
+        'settings.group': '技能候选停靠栏',
+        'settings.label': '隐藏技能候选停靠栏',
+        'settings.hint': '隐藏输入框上方用于审阅技能候选的 MemSearch 停靠栏。记忆采集、检索和 memory-recall 技能不受影响。',
+        'settings.loading': '正在加载设置…',
+        'settings.unavailable': '设置暂不可用。',
+        'settings.error': '无法保存设置，请重试。',
+      },
+    }
 
     /** Insert the panel stylesheet once per page. */
     function ensureCss() {
@@ -656,17 +702,132 @@ window.__ModuleLoader__.load({
       )
     }
 
-    exports.inject = ['slots']
+    /**
+     * Adapter over the Host config namespace. Only a ready config can hide
+     * the dock: while settings are loading or unavailable, keep the old
+     * always-visible behaviour.
+     */
+    function createDockSettings(form) {
+      return {
+        getSnapshot: function () {
+          var snapshot = form.getSnapshot()
+          if (snapshot && snapshot.status === 'ready') {
+            return snapshot.value && snapshot.value.hideSkillDock === true ? 'hidden' : 'visible'
+          }
+          return snapshot && snapshot.status === 'unavailable' ? 'unavailable' : 'loading'
+        },
+        subscribe: function (listener) { return form.subscribe(listener) },
+        setHidden: function (hidden) { return form.set('hideSkillDock', hidden) },
+      }
+    }
+
+    /** The dock mounts the existing panel only while the live setting allows it. */
+    function SkillReviewDock(props) {
+      var state = useSyncExternalStore(props.store.subscribe, props.store.getSnapshot)
+      if (state === 'hidden') return null
+      return React.createElement(SkillReviewPanel, { sessionId: props.sessionId })
+    }
+
+    /** The MemSearch settings page: one live-switchable preference. */
+    function MemsearchSettings(props) {
+      var store = props.store
+      var t = props.t
+      var state = useSyncExternalStore(store.subscribe, store.getSnapshot)
+      var busy = useState(false)
+      var setBusy = busy[1]
+      var error = useState(null)
+      var setError = error[1]
+      var hidden = state === 'hidden'
+      var available = state === 'hidden' || state === 'visible'
+      var h = React.createElement
+
+      var toggle = function () {
+        if (!available || busy[0]) return
+        setBusy(true)
+        setError(null)
+        Promise.resolve(store.setHidden(!hidden)).then(function (accepted) {
+          if (!accepted) setError(t('settings.error'))
+        }, function () {
+          setError(t('settings.error'))
+        }).then(function () { setBusy(false) })
+      }
+
+      var message = state === 'loading'
+        ? t('settings.loading')
+        : state === 'unavailable' ? t('settings.unavailable') : error[0]
+
+      return h('div', { className: 'msr-settings' },
+        h('h2', { className: 'msr-settings-title' }, t('settings.nav')),
+        h('p', { className: 'msr-settings-desc' }, t('settings.description')),
+        h('section', { className: 'msr-settings-group' },
+          h('h3', { className: 'msr-settings-heading' }, t('settings.group')),
+          h('div', { className: 'msr-settings-card' },
+            h('div', { className: 'msr-setting-row' },
+              h('div', { className: 'msr-setting-copy' },
+                h('span', { className: 'msr-setting-label', id: 'msr-setting-hide-skill-dock-label' }, t('settings.label')),
+                h('span', { className: 'msr-setting-hint' }, t('settings.hint')),
+                message
+                  ? h('span', {
+                      className: state === 'loading' ? 'msr-setting-hint' : 'msr-setting-hint msr-setting-error',
+                      role: 'status',
+                    }, message)
+                  : null
+              ),
+              h('button', {
+                type: 'button',
+                role: 'switch',
+                'aria-checked': hidden,
+                'aria-labelledby': 'msr-setting-hide-skill-dock-label',
+                className: 'msr-switch',
+                disabled: !available || busy[0],
+                onClick: toggle,
+              }, h('span', { className: 'msr-switch-thumb' }))
+            )
+          )
+        )
+      )
+    }
+
+    exports.inject = ['slots', 'locale', 'configForms']
 
     exports.apply = function apply(ctx) {
       var slots = ctx.get('slots')
       if (slots === undefined) return
+      var configForms = ctx.get('configForms')
+      if (configForms === undefined) return
+      var locale = ctx.get('locale')
+      var t = function (key) { return LOCALE.en[key] || key }
+      if (locale !== undefined) {
+        if (typeof ctx.effect === 'function') {
+          ctx.effect(function () { return locale.register(LOCALE_NS, LOCALE) }, 'memsearch: locale dictionaries')
+        } else {
+          locale.register(LOCALE_NS, LOCALE)
+        }
+        t = locale.bind(LOCALE_NS)
+      }
       ensureCss()
+      var store = createDockSettings(configForms.get('memsearch'))
+
       slots.inject('conversation.input.dock', function () {
         return slots.register(
           { name: 'conversation.input.dock', id: 'skill-review' },
           function (props) {
-            return React.createElement(SkillReviewPanel, { sessionId: props.sessionId })
+            return React.createElement(SkillReviewDock, { sessionId: props.sessionId, store: store })
+          },
+        )
+      })
+
+      slots.inject('settings.section', function () {
+        return slots.register(
+          {
+            name: 'settings.section',
+            id: 'memsearch',
+            order: 80,
+            label: function () { return t('settings.nav') },
+            locale: LOCALE_NS,
+          },
+          function () {
+            return React.createElement(MemsearchSettings, { store: store, t: t })
           },
         )
       })

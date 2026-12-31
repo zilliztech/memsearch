@@ -68,7 +68,7 @@ You can also ask DSH to use the registered skill:
 Use memory-recall to search for our earlier database migration decision.
 ```
 
-In a web profile, look for the compact **MemSearch** capsule above the composer. Expanding it shows skill candidates and the read-only `.memsearch` browser.
+In a web profile, look for the compact **MemSearch** capsule above the composer. Expanding it shows skill candidates and the read-only `.memsearch` browser. To hide the dock, turn on **Settings → MemSearch → Hide the skill candidate dock** (or set `hideSkillDock: true` in the plugin config).
 
 ## Plugin Settings
 
@@ -76,6 +76,7 @@ The DSH profile settings control capture, recall hints, and summarization.
 
 | Setting | Default | Purpose |
 |---------|---------|---------|
+| `hideSkillDock` | `false` | Hide the web skill-candidate dock above the composer (also available in Settings → MemSearch) |
 | `captureEnabled` | `true` | Capture completed turns into the daily memory journal |
 | `injectEnabled` | `true` | Remind the agent to use memory-recall before the first model step when memory exists |
 | `summarizeEnabled` | `true` | Summarize turns before writing them |
