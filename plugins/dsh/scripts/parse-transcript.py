@@ -105,7 +105,7 @@ def _text_of(message: dict) -> str:
     return "\n".join(parts).strip()
 
 
-def _load_events(path: Path) -> tuple[str, list[dict]]:
+def _load_events(path: Path, project_dir: str | None = None) -> tuple[str, list[dict]]:
     """Parse the artifact into (session_id, event dicts). Ignores packed rows."""
     lines = _read_bytes(path).decode("utf-8", errors="replace").splitlines()
     session_id = ""
@@ -124,6 +124,10 @@ def _load_events(path: Path) -> tuple[str, list[dict]]:
             continue
         record_type = record.get("type")
         if record_type == "session":
+            if project_dir:
+                cwd = Path(record.get("cwd") or "")
+                if not cwd.is_absolute() or cwd.resolve() != Path(project_dir).resolve() or session_id:
+                    raise ValueError("Session project mismatch")
             session_id = str(record.get("id") or "")
             continue
         if record_type and "-chunks" in record_type:
@@ -184,11 +188,14 @@ def main() -> int:
     parser.add_argument("--turn", default=None, type=int, help="Target turn; show it plus surrounding context.")
     parser.add_argument("--context", default=3, type=int, help="Turns before/after the target (default: 3).")
     parser.add_argument("--limit", default=20, type=int, help="Max turns when no --turn is given (default: 20).")
+    parser.add_argument("--project-dir", help="Require a matching session header for maintenance reads.")
     args = parser.parse_args()
 
     try:
         path, _ = _resolve_artifact(args.db)
-        session_id, events = _load_events(path)
+        session_id, events = _load_events(path, args.project_dir)
+        if args.project_dir and (not args.session or not session_id):
+            raise ValueError("Missing session identity")
     except Exception as error:  # surface the reader failure
         print(f"Error: {error}", file=sys.stderr)
         return 1

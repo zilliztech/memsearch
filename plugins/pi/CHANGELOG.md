@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 - 2026-12-31
+
+- Update background maintenance and instructions for verifying journal references. Upgrade the MemSearch core to 0.4.32 or later for scoped memory reads.
+
 ## 0.1.3 - 2026-12-24
 
 - Send conversation text and background maintenance prompts to Pi over stdin so long inputs stay within command-line limits and out of process listings.

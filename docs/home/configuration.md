@@ -300,6 +300,11 @@ memsearch config set llm.providers.openai.api_key env:OPENAI_API_KEY
 memsearch config set plugins.codex.project_review.provider openai
 ```
 
+For API providers with tool support, maintenance can expand indexed Markdown
+in the task's input directory and read turns referenced by the supplied journals.
+MemSearch verifies the session and project before reading a transcript. If it
+cannot verify a reference, the task can still use the journal summary.
+
 Custom maintenance prompts are configured globally. Prefer absolute paths for
 shared prompt files:
 

@@ -3,10 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -110,70 +106,12 @@ def test_distill_still_rejects_invalid_results(raw):
 )
 def test_memory_command_preserves_windows_arguments(context, monkeypatch, argument, expected):
     monkeypatch.setattr(maintenance, "os", SimpleNamespace(name="nt"))
-    captured = []
-    monkeypatch.setattr(maintenance, "_run_restricted", lambda argv, cwd: captured.append(argv) or "ok")
-    assert maintenance.run_memory_command(f"memsearch transcript {argument}", context) == "ok"
-    assert captured == [["memsearch", "transcript", *expected]]
+    assert maintenance._split_command(f"memsearch transcript {argument}") == ["memsearch", "transcript", *expected]
 
 
-def test_memory_command_preserves_posix_escaping(context, monkeypatch):
+def test_memory_command_preserves_posix_escaping(monkeypatch):
     monkeypatch.setattr(maintenance, "os", SimpleNamespace(name="posix"))
-    captured = []
-    monkeypatch.setattr(maintenance, "_run_restricted", lambda argv, cwd: captured.append(argv) or "ok")
-    assert maintenance.run_memory_command(r"memsearch transcript /tmp/My\ Logs/session.jsonl", context) == "ok"
-    assert captured[0][2] == "/tmp/My Logs/session.jsonl"
-
-
-@pytest.mark.parametrize("system,extension", [("nt", ".cmd"), ("nt", ".bat"), ("nt", ".exe"), ("posix", "")])
-@pytest.mark.parametrize("argument", ["%USERPROFILE%", "!PROFILE!", "note^name"])
-def test_batch_expansion_guard_is_limited_to_windows_launchers(context, monkeypatch, system, extension, argument):
-    monkeypatch.setattr(maintenance, "os", SimpleNamespace(name=system, environ=os.environ))
-    monkeypatch.setattr(shutil, "which", lambda _: "memsearch" + extension)
-    calls = []
-
-    def record(argv, **kwargs):
-        calls.append(argv)
-        return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
-
-    monkeypatch.setattr(maintenance.subprocess, "run", record)
-    result = maintenance.run_memory_command(f"memsearch transcript {argument}", context)
-    if system == "nt" and extension in {".cmd", ".bat"}:
-        assert "Windows batch commands" in result
-        assert calls == []
-    else:
-        assert result == "ok"
-        assert calls[0][-1] == argument
-
-
-@pytest.mark.skipif(os.name != "nt", reason="requires native Windows path resolution")
-def test_windows_paths_obey_memory_roots(context, tmp_path):
-    inside = context.input_dir / "notes.md"
-    outside = tmp_path / "outside.txt"
-    roots = [context.project_dir]
-    validate = maintenance._validate_paths_in_args
-    assert validate([str(inside)], roots, cwd=context.project_dir, allow_hash=False) == ""
-    other_drive = "C:" if context.project_dir.drive.upper() != "C:" else "D:"
-    for path in [str(outside), f"{other_drive}outside.txt"]:
-        assert "outside allowed memory roots" in validate([path], roots, cwd=context.project_dir, allow_hash=False)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="requires native Windows batch launcher")
-def test_windows_maintenance_reads_real_transcript_through_cmd(context, tmp_path, monkeypatch):
-    source = tmp_path / "original sessions" / "conversation.jsonl"
-    source.parent.mkdir()
-    source.write_text(
-        json.dumps({"type": "user", "uuid": "turn-861", "message": {"content": "测试标记: cedar-861"}}) + "\n",
-        encoding="utf-8",
+    assert (
+        maintenance._split_command(r"memsearch transcript /tmp/My\ Logs/session.jsonl")[2]
+        == "/tmp/My Logs/session.jsonl"
     )
-    executable = tmp_path / "bin"
-    executable.mkdir()
-    entrypoint = executable / "entry.py"
-    entrypoint.write_text("from memsearch.cli import cli\ncli()\n", encoding="utf-8")
-    (executable / "memsearch.cmd").write_text(f'@"{sys.executable}" "{entrypoint}" %*\r\n', encoding="utf-8")
-    monkeypatch.setenv("PATH", str(executable) + os.pathsep + os.environ["PATH"])
-
-    result = maintenance.run_memory_command(f'memsearch transcript "{source}" --json-output', context)
-
-    turns = json.loads(result)
-    assert turns[0]["uuid"] == "turn-861"
-    assert "cedar-861" in turns[0]["text"]

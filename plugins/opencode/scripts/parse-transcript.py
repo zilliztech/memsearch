@@ -4,25 +4,10 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import sqlite3
 import sys
 
-from opencode_turns import Scope, TranscriptError, build_turns, find_turn_index, get_db_path, open_source, session_row
-
-
-def parse_session(session_id: str, scope: Scope, db_path: str, *, limit=20, turn_id=None, context=3) -> str:
-    with contextlib.closing(open_source(db_path)) as conn:
-        session_row(conn, session_id, scope)
-        turns = build_turns(conn, session_id)
-    if not turns:
-        raise TranscriptError("Session has no V2 user turns. Verify the referenced session and host migration.")
-    if turn_id:
-        index = find_turn_index(turns, turn_id)
-        selected = turns[max(0, index - context) : index + context + 1]
-    else:
-        selected = turns[-limit:]
-    return "\n\n".join(f"=== Turn {turn.turn_id} ===\n{turn.render()}" for turn in selected)
+from opencode_turns import Scope, TranscriptError, get_db_path, parse_session
 
 
 def bounded_int(low: int, high: int):
