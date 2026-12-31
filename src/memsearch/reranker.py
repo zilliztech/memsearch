@@ -285,4 +285,4 @@ def rerank(
         "sentence-transformers is installed; skipping reranking",
         model_name,
     )
-    return results
+    return results[:top_k] if top_k > 0 else results
