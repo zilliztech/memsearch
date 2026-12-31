@@ -71,6 +71,12 @@ def test_load_toml_file(tmp_path: Path):
     assert result["embedding"]["provider"] == "google"
 
 
+def test_load_toml_file_with_utf8_bom(tmp_path: Path):
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_bytes(b'\xef\xbb\xbf[milvus]\r\ncollection = "bom"\r\n')
+    assert load_config_file(cfg_file) == {"milvus": {"collection": "bom"}}
+
+
 def test_load_missing_file(tmp_path: Path):
     """load_config_file should return {} for a missing file."""
     result = load_config_file(tmp_path / "nonexistent.toml")
