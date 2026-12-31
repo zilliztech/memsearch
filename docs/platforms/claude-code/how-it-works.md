@@ -104,6 +104,8 @@ The cold-start injection is critical for early-session context. Without it, Clau
 
 A lightweight hook that returns the capability hint `[memsearch] Recall available if needed` in two fields: `systemMessage`, the one-liner you see in the terminal, and `hookSpecificOutput.additionalContext`, the field Claude Code forwards to the model on `UserPromptSubmit`. Both carry the same text, because `systemMessage` alone never reaches the model. The hook does not search or imply a match; it keeps Claude aware that the memory system exists, increasing the likelihood that it will invoke the memory-recall skill when a question benefits from historical context.
 
+Set `MEMSEARCH_HINT` to choose how often the hint appears. `always` (the default) shows it on every eligible prompt, `once` shows it on the first eligible prompt of each session, and `off` suppresses it. `once` keeps a per-session marker in `<memsearch dir>/.hint-sessions/`; an unknown value keeps the default behaviour.
+
 The hook skips prompts shorter than 10 characters (e.g., "y", "ok") to avoid noise on trivial confirmations.
 
 **Checking that the hint was delivered.** The two fields arrive as two separate attachments in the session transcript, so delivery can be read off the runtime instead of guessed from Claude's answer:

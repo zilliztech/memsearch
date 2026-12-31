@@ -26,15 +26,17 @@ def _run_hook(
     prompt: str,
     *,
     with_memsearch: bool,
+    session_id: str | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[bytes], Path]:
     case_dir = tmp_path / platform
     home = case_dir / "home"
     fake_bin = case_dir / "bin"
     project = case_dir / "project"
     call_log = case_dir / "memsearch-calls.txt"
-    home.mkdir(parents=True)
-    fake_bin.mkdir()
-    project.mkdir()
+    home.mkdir(parents=True, exist_ok=True)
+    fake_bin.mkdir(exist_ok=True)
+    project.mkdir(exist_ok=True)
 
     if with_memsearch:
         _write_executable(
@@ -50,11 +52,15 @@ def _run_hook(
         "MEMSEARCH_PROJECT_DIR": str(project),
         "MEMSEARCH_DIR": "",
         "MEMSEARCH_TEST_CALL_LOG": str(call_log),
+        **(extra_env or {}),
     }
+    payload: dict[str, str] = {"prompt": prompt}
+    if session_id is not None:
+        payload["session_id"] = session_id
     result = subprocess.run(
         ["bash", str(HOOKS[platform].resolve())],
         cwd=project,
-        input=json.dumps({"prompt": prompt}).encode(),
+        input=json.dumps(payload).encode(),
         capture_output=True,
         env=env,
         check=False,
@@ -108,6 +114,76 @@ def test_user_prompt_submit_without_cli_is_noop(tmp_path: Path, platform: str) -
     assert result.stdout == b"{}\n"
     assert result.stdout[-1:] == b"\n"
     assert not call_log.exists()
+
+
+def test_hint_off_suppresses_the_capability_hint(tmp_path: Path) -> None:
+    result, call_log = _run_hook(
+        tmp_path,
+        "claude-code",
+        "Explain the current project status without using memory.",
+        with_memsearch=True,
+        session_id="session-off",
+        extra_env={"MEMSEARCH_HINT": "off"},
+    )
+
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert result.stdout == b"{}\n"
+    assert not call_log.exists()
+
+
+def test_hint_once_shows_only_on_the_first_prompt_of_a_session(tmp_path: Path) -> None:
+    prompt = "Explain the current project status without using memory."
+    first, _ = _run_hook(
+        tmp_path,
+        "claude-code",
+        prompt,
+        with_memsearch=True,
+        session_id="session-once",
+        extra_env={"MEMSEARCH_HINT": "once"},
+    )
+    second, _ = _run_hook(
+        tmp_path,
+        "claude-code",
+        prompt,
+        with_memsearch=True,
+        session_id="session-once",
+        extra_env={"MEMSEARCH_HINT": "once"},
+    )
+
+    assert first.returncode == 0, first.stderr.decode(errors="replace")
+    assert CAPABILITY_MARKER in json.loads(first.stdout)["systemMessage"]
+    assert second.returncode == 0, second.stderr.decode(errors="replace")
+    assert second.stdout == b"{}\n"
+
+
+def test_hint_once_is_isolated_between_sessions(tmp_path: Path) -> None:
+    prompt = "Explain the current project status without using memory."
+    for session_id in ("session-a", "session-b"):
+        result, _ = _run_hook(
+            tmp_path,
+            "claude-code",
+            prompt,
+            with_memsearch=True,
+            session_id=session_id,
+            extra_env={"MEMSEARCH_HINT": "once"},
+        )
+        assert result.returncode == 0, result.stderr.decode(errors="replace")
+        assert CAPABILITY_MARKER in json.loads(result.stdout)["systemMessage"]
+
+
+def test_hint_unknown_mode_keeps_showing_the_hint(tmp_path: Path) -> None:
+    prompt = "Explain the current project status without using memory."
+    for _ in range(2):
+        result, _ = _run_hook(
+            tmp_path,
+            "claude-code",
+            prompt,
+            with_memsearch=True,
+            session_id="session-unknown",
+            extra_env={"MEMSEARCH_HINT": "sometimes"},
+        )
+        assert result.returncode == 0, result.stderr.decode(errors="replace")
+        assert CAPABILITY_MARKER in json.loads(result.stdout)["systemMessage"]
 
 
 def test_capability_marker_is_synchronized_across_direct_consumers() -> None:
