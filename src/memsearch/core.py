@@ -18,7 +18,7 @@ from .compact import compact_chunks
 from .embeddings import EmbeddingProvider, get_provider
 from .index_report import IndexFailure, IndexReport, format_error
 from .io import read_utf8_text_replace
-from .scanner import ScannedFile, scan_paths, should_index_path
+from .scanner import ScannedFile, normalize_path, scan_paths, should_index_path
 from .store import HEADING_MAX_BYTES, MilvusStore
 
 logger = logging.getLogger(__name__)
@@ -34,10 +34,11 @@ def _source_prefix_filter(source_prefix: str | Path) -> str:
     """Match literal path prefixes, keeping directory searches below the directory."""
     # Path strips trailing separators. The indexed directory may only exist on another host.
     explicit_directory = os.fspath(source_prefix).endswith(("/", os.sep))
-    path = Path(source_prefix).expanduser().resolve()
-    prefix = str(path)
-    if explicit_directory or path.is_dir():
-        prefix = prefix.rstrip(os.sep) + os.sep
+    candidate = normalize_path(source_prefix)
+    if explicit_directory or candidate.is_dir():
+        prefix = str(candidate.resolve()).rstrip(os.sep) + os.sep
+    else:
+        prefix = str(candidate)
 
     # A string range treats '%' and '_' literally, including in directory names.
     # Carry past the largest Unicode scalar and skip the surrogate range.
@@ -192,7 +193,7 @@ class MemSearch:
     async def index_file(self, path: str | Path) -> int:
         """Index a single file.  Returns number of chunks."""
         self._store._ensure_collection_for_write()
-        p = Path(path).expanduser().resolve()
+        p = normalize_path(path)
         _st = p.stat()
         sf = ScannedFile(path=p, mtime=_st.st_mtime, size=_st.st_size)
         return await self._index_file(sf)
@@ -434,7 +435,7 @@ class MemSearch:
                     if session.loop.is_closed():
                         return
                     if event_type == "deleted":
-                        self._store.delete_by_source(str(file_path))
+                        self._store.delete_by_source(str(normalize_path(file_path)))
                         summary = f"Removed chunks for {file_path}"
                     else:
                         n = session.loop.run_until_complete(self.index_file(file_path))
@@ -503,7 +504,7 @@ def _cleanup_roots_for_paths(paths: list[str | Path]) -> list[Path]:
 
 
 def _source_under_any_root(source: str, roots: list[Path]) -> bool:
-    source_path = Path(source).expanduser().resolve()
+    source_path = normalize_path(source)
     for root in roots:
         try:
             source_path.relative_to(root)

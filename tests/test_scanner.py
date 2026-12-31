@@ -255,3 +255,27 @@ def test_scan_skips_directory_removed_during_walk(tmp_path: Path, monkeypatch: p
     assert [entry.path for entry in scan_paths([tmp_path], on_error=errors.append)] == [keep]
     assert errors == []
     assert not gone.exists()
+
+
+def test_scan_and_watcher_match_ignore_rules_against_symlink_path(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    kb = root / "kb"
+    kb.mkdir()
+    outside = root / "outside.md"
+    outside.write_text("# Outside\n", encoding="utf-8")
+    link = kb / "link.md"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    assert [f.path for f in scan_paths([kb])] == [link]
+    assert [f.path for f in scan_paths([link])] == [link]
+    assert should_index_path(link, [kb])
+
+    assert scan_paths([kb], exclude=["link.md"]) == []
+    assert not should_index_path(link, [kb], exclude=["link.md"])
+
+    (kb / ".gitignore").write_text("link.md\n", encoding="utf-8")
+    assert scan_paths([kb], ignore_files=[".gitignore"]) == []
+    assert not should_index_path(link, [kb], ignore_files=[".gitignore"])
