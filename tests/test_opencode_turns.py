@@ -113,6 +113,45 @@ def test_terminal_failure_advances_without_summary(fixture, store, outcome):
     assert store.cursor(source, "session") == 15
 
 
+@pytest.mark.parametrize("outcome", ["failed", "interrupted"])
+def test_last_queued_prompt_does_not_discard_finished_replies(fixture, store, outcome):
+    fixture.user(text="first")
+    fixture.assistant(text="answer A")
+    fixture.user(13, text="second")
+    fixture.assistant(14, text="answer B", tools=["completed"])
+    fixture.split_parts("msg14")
+    fixture.user(20, text="third")
+    assert fixture.batch(store)[1] == 0  # Still busy, even with two settled replies.
+    if outcome == "failed":
+        fixture.assistant(21, finish="error")
+    fixture.idle(23, outcome=outcome)
+
+    summaries = []
+
+    def summarize(turn):
+        summaries.append(turn.render())
+        return "- Saved."
+
+    source, count = fixture.batch(store, summarize)
+    assert count == 2
+    assert summaries == ["[User]: first\n\n[Assistant]: answer A", "[User]: second\n\n[Assistant]: answer B"]
+    assert store.cursor(source, "session") == 23
+    assert fixture.batch(store, summarize)[1] == 0
+    assert fixture.journals().count("<!-- session:session turn:") == 2
+
+
+@pytest.mark.parametrize("partial", [{"completed": False}, {"tools": ["running"]}, {"finish": "tool-calls"}])
+def test_failed_queue_never_promotes_unfinished_steps_or_the_last_reply(fixture, store, partial):
+    fixture.user()
+    fixture.assistant(**partial)
+    fixture.user(13)
+    fixture.assistant(14)
+    fixture.idle(23, outcome="failed")
+    source, count = fixture.batch(store, lambda _: pytest.fail("not complete"))
+    assert count == 0
+    assert store.cursor(source, "session") == 23
+
+
 def test_shutdown_without_idle_resumes_same_turn(fixture, store):
     fixture.user()
     fixture.assistant()
