@@ -100,6 +100,14 @@ def test_oversized_line_is_not_replayed_as_overlap(overlap):
     assert all((chunk.start_line, chunk.end_line) == (2, 2) for chunk in chunks[1:-1])
 
 
+def test_overlap_that_does_not_fit_is_dropped():
+    lines = [letter * 10 for letter in "abcdef"]
+    chunks = chunk_markdown("\n".join(lines), max_chunk_size=25, overlap_lines=2)
+
+    assert [chunk.content for chunk in chunks] == ["\n".join(lines[i : i + 2]) for i in range(5)]
+    assert [(chunk.start_line, chunk.end_line) for chunk in chunks] == [(1, 2), (2, 3), (3, 4), (4, 5), (5, 6)]
+
+
 def test_source_and_lines():
     md = "# A\n\nline1\n\n# B\n\nline2"
     chunks = chunk_markdown(md, source="doc.md")

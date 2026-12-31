@@ -414,7 +414,50 @@ def run_native_provider(ctx, prompt: str) -> str:
     raise RuntimeError(f"Unsupported native maintenance platform {ctx.platform!r}")
 
 
-def run_maintenance(platform, project_dir, memsearch_dir, cfg, *, native_runner=None, force=False):
+def _dsh_reader(project):
+    """Bind the installed DSH parser and session store before requesting model output."""
+    script = Path(__file__).resolve().with_name("parse-transcript.py")
+    home = Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh").expanduser()
+    root = home.resolve() / "sessions"
+    artifacts = ("session.v4.jsonl.zstd", "session.v4.jsonl", "session.jsonl.zstd", "session.jsonl")
+
+    def read(path, session, turn, context):
+        if not home.is_absolute() or not path.is_relative_to(root) or script.is_symlink() or not turn.isdecimal():
+            raise ValueError("Invalid DSH reader")
+        path = path.resolve(strict=True)
+        if not path.is_relative_to(root):
+            raise ValueError("Not a DSH session")
+        if path.is_dir():
+            path = next((path / name).resolve(strict=True) for name in artifacts if (path / name).is_file())
+        if not path.is_relative_to(root) or path.name not in artifacts or not path.is_file():
+            raise ValueError("Not a DSH session")
+        return run_command(
+            [
+                sys.executable,
+                "-I",
+                "-X",
+                "utf8",
+                str(script),
+                "--db",
+                str(path),
+                "--session",
+                session,
+                "--turn",
+                turn,
+                "--context",
+                str(context),
+                "--project-dir",
+                str(project),
+            ],
+            cwd=script.parent,
+            env={key: os.environ[key] for key in ("PATH", "SYSTEMROOT") if key in os.environ},
+            timeout=15,
+        )
+
+    return read
+
+
+def run_maintenance(platform, project_dir, memsearch_dir, cfg, *, native_runner=None, db_reader=None, force=False):
     """Run shared maintenance with an optional host-owned stateless generator."""
     from memsearch.maintenance import run_due_tasks, run_task_llm
 
@@ -424,6 +467,7 @@ def run_maintenance(platform, project_dir, memsearch_dir, cfg, *, native_runner=
         provider_name = (ctx.task_config.provider or "native").strip()
         if provider_name in {"", "native"}:
             return (native_runner or run_native_provider)(ctx, prompt)
+        ctx.read_db_turn = _dsh_reader(ctx.project_dir) if platform == "dsh" else db_reader
         return run_task_llm(ctx, prompt, cfg)
 
     results = run_due_tasks(

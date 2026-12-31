@@ -400,3 +400,50 @@ def test_preamble_skips_commented_heading_and_stops_before_first_session(
     for chunk in preamble:
         assert _extract_section(lines, chunk.start_line, chunk.heading_level) == (intro, 1, 7)
         assert cli_module._chunk_anchor_context(lines, chunk.start_line - 1) == intro
+
+
+@pytest.mark.parametrize(
+    ("path", "closing"),
+    [
+        ("/home/u/.pi/agent/sessions/--home-u-My Project--/a.jsonl", " -->"),
+        (r"C:\Users\Jane Doe\.claude\projects\p\a.jsonl", " -->"),
+        ("", " -->"),
+        ("", "--> <!-- other -->"),
+    ],
+    ids=["posix", "windows", "empty-pi-path", "empty-before-comment"],
+)
+def test_expand_transcript_anchor_paths(monkeypatch, tmp_path, path, closing) -> None:
+    text = f"### 10:01\n<!-- session:AAA turn:t1 transcript:{path}{closing}\n- Fixed the login redirect bug.\n"
+    source = tmp_path / "2026-09-24.md"
+    source.write_text(text, encoding="utf-8")
+    chunk = chunk_markdown(text, str(source))[0]
+
+    class FakeStore:
+        def __init__(self, **_kwargs):
+            pass
+
+        def query(self, **_kwargs):
+            return [
+                {
+                    "source": str(source),
+                    "start_line": chunk.start_line,
+                    "end_line": chunk.end_line,
+                    "heading": chunk.heading,
+                    "heading_level": chunk.heading_level,
+                }
+            ]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli_module, "resolve_config", lambda *a, **k: MemSearchConfig())
+    monkeypatch.setattr(store_module, "MilvusStore", FakeStore)
+
+    result = CliRunner().invoke(cli, ["expand", "abc", "-j"])
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    if path:
+        assert data["anchor"] == {"session": "AAA", "turn": "t1", "transcript": path}
+    else:
+        assert "anchor" not in data

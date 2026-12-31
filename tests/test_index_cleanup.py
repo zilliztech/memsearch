@@ -212,6 +212,80 @@ async def test_incomplete_scan_indexes_readable_files_and_defers_cleanup(
     assert store.indexed_sources() == {str(visible), str(added)}
 
 
+def test_cli_watch_reuses_initial_index_loop_for_live_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = tmp_path / ".memsearch" / "memory"
+    original = write_note(docs / "original.md", "initial content")
+    ms, store = make_memsearch([docs])
+    loops: list[asyncio.AbstractEventLoop] = []
+    callbacks = []
+    embed = ms._embedder.embed
+
+    async def embed_on_first_loop(texts: list[str]) -> list[list[float]]:
+        # A pooled HTTP connection belongs to the loop that opened it.
+        loops.append(asyncio.get_running_loop())
+        if loops[-1] is not loops[0]:
+            raise RuntimeError("embedding client used on a different loop")
+        return await embed(texts)
+
+    def start(watcher) -> None:
+        callback = watcher._handler._callback
+        callbacks.append(callback)
+        for name in ("first", "second"):
+            path = write_note(docs / f"{name}.md", name)
+            worker = threading.Thread(target=callback, args=("modified", path))
+            worker.start()
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+        raise KeyboardInterrupt
+
+    monkeypatch.setenv("MEMSEARCH_DIR", str(docs.parent))
+    monkeypatch.setattr("memsearch.cli.resolve_config", lambda *args, **kwargs: MemSearchConfig())
+    monkeypatch.setattr("memsearch.core.MemSearch", lambda *args, **kwargs: ms)
+    monkeypatch.setattr("memsearch.watcher.FileWatcher.start", start)
+    monkeypatch.setattr(ms._embedder, "embed", embed_on_first_loop)
+    monkeypatch.setattr(ms, "close", lambda: None)
+
+    result = CliRunner().invoke(cli, ["watch", str(docs)])
+
+    assert result.exit_code == 0, result.output
+    # A timer already dispatched before shutdown must not touch the closed store.
+    callbacks[0]("deleted", original)
+    assert store.indexed_sources() == {str(original), str(docs / "first.md"), str(docs / "second.md")}
+    assert len(loops) == 3
+    assert loops[0].is_closed()
+
+
+def test_cli_watch_interrupt_during_initial_scan_cancels_embedding_before_store_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs = tmp_path / ".memsearch" / "memory"
+    write_note(docs / "note.md", "initial content")
+    ms, _ = make_memsearch([docs])
+    released = []
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    async def blocked_embed(texts: list[str]) -> list[list[float]]:
+        loop = asyncio.get_running_loop()
+        loop.call_soon(interrupt)
+        try:
+            await loop.create_future()
+        finally:
+            released.append("embedding")
+
+    monkeypatch.setenv("MEMSEARCH_DIR", str(docs.parent))
+    monkeypatch.setattr("memsearch.cli.resolve_config", lambda *args, **kwargs: MemSearchConfig())
+    monkeypatch.setattr("memsearch.core.MemSearch", lambda *args, **kwargs: ms)
+    monkeypatch.setattr(ms._embedder, "embed", blocked_embed)
+    monkeypatch.setattr(ms, "close", lambda: released.append("store"))
+
+    result = CliRunner().invoke(cli, ["watch", str(docs)])
+
+    assert result.exit_code == 0, result.output
+    assert released == ["embedding", "store"]
+
+
 def test_watch_starts_after_incomplete_initial_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     docs = tmp_path / ".memsearch" / "memory"
     note = write_note(docs / "nested" / "keep.md", "keep this note")

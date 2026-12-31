@@ -174,7 +174,7 @@ SessionStart prepares the memory directory but does not create a daily file. If 
 | Embedding API key missing | Set the provider's environment variable or configure `embedding.api_key` |
 | Summarization disabled | Set `plugins.claude-code.summarize.enabled` to `true` |
 | Transcript missing or empty | Check the Stop hook payload and transcript path |
-| Transcript too short (< 3 lines) | Normal for very short sessions |
+| No usable turn | Look for `[memsearch] Stop summary skipped` in hook stderr. Check that the transcript contains a user message matching the Stop event’s `prompt_id`. |
 | Stop hook timed out | Check `~/.claude/logs/` for errors |
 
 If the `claude` CLI is unavailable or native summarization returns no text, the hook falls back to the parsed turn instead of skipping the journal write.

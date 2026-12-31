@@ -4,8 +4,10 @@ import json
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
 from memsearch import transcript as tr
+from memsearch.cli import cli
 
 
 def _write(path: Path, rows: list[dict]) -> Path:
@@ -254,6 +256,65 @@ def test_select_turns_by_id(tmp_path: Path) -> None:
     turns = tr.parse_transcript(p)
     sel = tr.select_turns(turns, "bbbb2222", context=0)
     assert [t.text for t in sel] == ["two"]
+
+
+def test_select_turns_rejects_reverse_prefix_and_prefers_exact() -> None:
+    short_turns = [
+        tr.Turn(role="user", uuid="1", text="first"),
+        tr.Turn(role="assistant", uuid="2", text="reply 1"),
+        tr.Turn(role="user", uuid="11", text="eleventh"),
+    ]
+    with pytest.raises(ValueError, match="Turn not found"):
+        tr.select_turns(short_turns, "12", context=0)
+    with pytest.raises(ValueError, match="Turn not found"):
+        tr.select_turns(short_turns[1:], "1", context=0)
+
+    uuid_turns = [
+        tr.Turn(role="user", uuid="12345678-aaaa", text="collision"),
+        tr.Turn(role="user", uuid="99999999-zzzz", text="other"),
+    ]
+    with pytest.raises(ValueError, match="Turn not found"):
+        tr.select_turns(uuid_turns, "12345678-bbbb", context=0)
+    assert tr.select_turns(uuid_turns, "12345678", context=0) == [uuid_turns[0]]
+
+    with_exact = [
+        *short_turns,
+        tr.Turn(role="user", uuid="120", text="hundred-twenty"),
+        tr.Turn(role="user", uuid="12", text="twelfth"),
+    ]
+    assert tr.select_turns(with_exact, "12", context=0) == [with_exact[4]]
+
+
+def test_select_turns_keeps_unfiltered_and_idless_transcripts() -> None:
+    turns = [tr.Turn(role="user", text="question"), tr.Turn(role="assistant", text="reply")]
+    assert tr.select_turns(turns, "missing", context=0) == turns
+    turns[0].uuid = "known"
+    assert tr.select_turns(turns, None, context=0) == turns
+    with pytest.raises(ValueError, match="Turn not found"):
+        tr.select_turns(turns, "missing", context=0)
+
+
+def test_select_turns_exact_id_wins_over_ambiguous_prefix() -> None:
+    turns = [tr.Turn(role="user", uuid=uid) for uid in ("abcd-1", "abcd-2", "abcd")]
+    assert tr.select_turns(turns, "abcd", context=0) == [turns[-1]]
+    with pytest.raises(ValueError, match="longer"):
+        tr.select_turns(turns[:-1], "abcd", context=0)
+
+
+@pytest.mark.parametrize(("target", "error"), [("missing", "Turn not found"), ("abcd", "longer"), ("", "empty")])
+@pytest.mark.parametrize("output_flags", [[], ["--json-output"]])
+def test_transcript_cli_rejects_unresolved_turns(
+    tmp_path: Path, target: str, error: str, output_flags: list[str]
+) -> None:
+    path = _write(
+        tmp_path / "session.jsonl",
+        [{"type": "user", "uuid": uid, "message": {"content": "unrelated text"}} for uid in ("abcd-1", "abcd-2")],
+    )
+    result = CliRunner().invoke(cli, ["transcript", str(path), "--turn", target, *output_flags])
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert error in result.stderr
+    assert "unrelated text" not in result.stderr
 
 
 def test_tool_output_is_clipped(tmp_path: Path) -> None:

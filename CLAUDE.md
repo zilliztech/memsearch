@@ -66,9 +66,9 @@ plugins/claude-code/
 │   ├── common.sh                # Shared setup: PATH, memsearch detection, collection name, watch PID
 │   ├── session-start.sh         # SessionStart: start watch and inject recent memories
 │   ├── user-prompt-submit.sh    # UserPromptSubmit: recall capability hint
-│   ├── stop.sh                  # Stop: extract last turn → summarize → lazily create heading → append (async)
+│   ├── stop.sh                  # Stop: extract completed turn → summarize → lazily create heading → append (async)
 │   ├── session-end.sh           # SessionEnd: stop watch process
-│   └── parse-transcript.sh      # Last-turn extractor: finds last user question → EOF, formats with role labels for LLM (Python 3, no jq)
+│   └── parse-transcript.sh      # Matches the Stop prompt, returns the turn UUID and role-labeled text (Python 3, no jq)
 ├── scripts/
 │   └── derive-collection.sh     # Derive per-project collection name from project path
 ├── transcript.py                # JSONL transcript parser for Claude Code conversation files (L3 deep drill)
@@ -87,7 +87,7 @@ plugins/claude-code/
 **Supporting hooks:**
 - `SessionStart` injects cold-start context (recent daily logs) so Claude knows history exists
 - `UserPromptSubmit` returns the lightweight capability hint ("[memsearch] Recall available if needed") in `systemMessage` for the user and in `hookSpecificOutput.additionalContext` for the model, to increase skill trigger awareness
-- `Stop` hook is async and non-blocking — extracts last turn only, calls `claude -p --model haiku` (with `CLAUDECODE=` to bypass nested session detection) to summarize as third-person notes, appends to daily `.md`
+- `Stop` hook is async and non-blocking — extracts the completed turn, calls `claude -p --model haiku` (with `CLAUDECODE=` to bypass nested session detection) to summarize as third-person notes, appends to daily `.md`
 
 When modifying hooks/skills, keep in mind:
 - All hooks output JSON to stdout (`additionalContext` for context injection, `systemMessage` for visible hints, or empty `{}`); `systemMessage` is user-visible only, so a hint that also has to reach the model is returned in both fields

@@ -45,7 +45,7 @@ The plugin defines 4 lifecycle hooks that map to Claude Code's session events:
 |------|------|-------|---------|-------------|
 | **SessionStart** | command | no | 10s | Start `memsearch watch` for Server or a one-shot index for Lite, inject recent memories as cold-start context, display config and index status |
 | **UserPromptSubmit** | command | no | 15s | Return the capability hint "[memsearch] Recall available if needed" as `systemMessage` for you and as `hookSpecificOutput.additionalContext` for Claude (skips prompts < 10 chars) |
-| **Stop** | command | **yes** | 120s | Parse and summarize the last turn, lazily create its session heading, append to the daily `.md`; re-index immediately only for Server |
+| **Stop** | command | **yes** | 120s | Parse and summarize the completed turn, lazily create its session heading, append to the daily `.md`; re-index immediately only for Server |
 | **SessionEnd** | command | **yes** | 10s | Asynchronously stop any Server watcher and clean up plugin-owned background index processes |
 
 All hooks output JSON to stdout -- `additionalContext` for context injection, `systemMessage` for visible hints, or empty `{}` for no-op. `systemMessage` is shown in your terminal only, so a hook whose hint also has to reach Claude returns `hookSpecificOutput.additionalContext` next to it. The `common.sh` shared library is sourced by every hook, providing JSON parsing, memsearch binary detection, and watch process management.
@@ -125,9 +125,9 @@ The Stop hook is the core of the capture pipeline. It runs **asynchronously** af
 graph TD
     A[Stop hook fires] --> B{Recursion guard}
     B -->|"stop_hook_active=true"| Z[Skip]
-    B -->|First call| C[Validate transcript file]
-    C -->|"< 3 lines"| Z
-    C -->|Valid| D["parse-transcript.sh<br/>Extract last turn"]
+    B -->|First call| C{Usable turn in transcript?}
+    C -->|No| Z
+    C -->|Yes| D["parse-transcript.sh<br/>Include the final reply"]
     D --> E["claude -p --model haiku<br/>Summarize as 3rd-person notes"]
     E --> F["Create session heading if needed<br/>and append with anchors"]
     F --> G{Milvus backend}
@@ -139,9 +139,9 @@ Step by step:
 
 1. **Recursion guard** -- the hook calls `claude -p` internally (for summarization), which would trigger another Stop hook. The `stop_hook_active` flag prevents infinite recursion. The child process also sets `CLAUDECODE=` to bypass Claude Code's nested session detection, and `MEMSEARCH_NO_WATCH=1` to prevent it from interfering with the main session's watch process.
 
-2. **Transcript validation** -- checks that the transcript JSONL file exists and has >= 3 lines (very short sessions are skipped).
+2. **Turn selection** -- `parse-transcript.sh` matches the Stop event’s `prompt_id` to the user message’s `promptId` and reads replies up to the next prompt. The user message’s `uuid` becomes the transcript anchor. For transcripts without prompt IDs, the parser uses the latest turn, or the preceding turn if it ends with the exact reply from Stop and a new question is already queued.
 
-3. **Last-turn extraction** -- `parse-transcript.sh` is a Python 3 script (no `jq` dependency) that extracts the last user question through to EOF. It outputs role-labeled text:
+3. **Summary input** -- the [Stop event](https://code.claude.com/docs/en/hooks#stop) supplies `last_assistant_message` so the hook can include the final reply even when the transcript file lags. The parser skips injected instructions and task notifications and labels each speaker.
     ```
     [User] How do I fix the N+1 query in order-service?
     [Claude Code] Let me look at the order-service...
@@ -271,7 +271,7 @@ plugins/claude-code/
 | `session-start.sh` | Starts the Server watcher or Lite one-shot index, reports persisted index health, reads recent memory files for cold-start injection, and checks for updates. |
 | `user-prompt-submit.sh` | Returns the lightweight capability hint in `systemMessage` (for you) and `hookSpecificOutput.additionalContext` (for Claude). No search -- retrieval is handled by the memory-recall skill. |
 | `stop.sh` | Extracts and validates the transcript, calls `parse-transcript.sh`, summarizes via native Haiku by default or a configured API provider, creates the session heading on the first captured turn, and appends with anchors. Server indexes immediately; Lite defers indexing to the next SessionStart. Has recursion guard (`stop_hook_active`) and sets `CLAUDECODE=` / `MEMSEARCH_NO_WATCH=1` on child processes. |
-| `parse-transcript.sh` | Standalone last-turn extractor using Python 3. Outputs role-labeled text. No `jq` dependency. |
+| `parse-transcript.sh` | Returns the completed turn and anchor to Stop. Standalone use prints the latest turn with role labels. |
 | `session-end.sh` | Asynchronously stops the Server watcher and cleans up plugin-owned background index processes. |
 | `derive-collection.sh` | Generates a deterministic per-project Milvus collection name from the project path (e.g., `ms_myproject_a1b2c3`). |
 | `SKILL.md` | The memory-recall skill definition. Uses `context: fork` to run in an isolated subagent and leaves `model` unset. See [model selection](memory-recall.md#which-model-runs-the-skill). |

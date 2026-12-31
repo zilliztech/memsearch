@@ -305,8 +305,9 @@ def test_cli_watch_records_event_error_state(monkeypatch, tmp_path: Path) -> Non
         async def index_with_report(self, *, force=False):
             return IndexReport(indexed_chunks=1, total_files=1, indexed_files=1)
 
-        def watch(self, *, on_event=None, on_error=None, debounce_ms=None):
+        def watch(self, *, on_event=None, on_error=None, debounce_ms=None, _session=None):
             assert debounce_ms == 1500
+            assert _session is not None
             on_error("modified", RuntimeError("event failed"), changed_file)
             return FakeWatcher()
 

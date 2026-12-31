@@ -40,10 +40,8 @@ from .index_state import (
 from .io import read_utf8_text_replace
 from .store import CollectionNotFoundError
 
-try:
-    from pymilvus.exceptions import MilvusException
-except ImportError:
-    MilvusException = Exception
+# Keep pymilvus imports in store commands. Even its exceptions module loads
+# the client and pandas on both config reads in the session-start hook.
 
 
 def _run(coro):
@@ -291,6 +289,8 @@ def index(
     description: str | None,
 ) -> None:
     """Index markdown files from PATHS."""
+    from pymilvus.exceptions import MilvusException
+
     from .core import MemSearch
 
     state_path = resolve_index_state_path(paths)
@@ -391,6 +391,8 @@ def search(
     json_output: bool,
 ) -> None:
     """Search indexed memory for QUERY."""
+    from pymilvus.exceptions import MilvusException
+
     from .core import MemSearch
 
     cfg = _safe_resolve_config(
@@ -487,6 +489,8 @@ def expand(
 
     Part of the progressive disclosure workflow (search -> expand -> transcript).
     """
+    from pymilvus.exceptions import MilvusException
+
     from .store import MilvusStore
 
     cfg = _safe_resolve_config(
@@ -562,8 +566,9 @@ def expand(
             )
             anchor_text = expanded
 
+        # Paths may contain spaces. Pi can also emit an empty path before the closing delimiter.
         anchor_match = re.search(
-            r"<!--\s*session:(\S+)\s+turn:(\S+)\s+transcript:(\S+)\s*-->",
+            r"<!--\s*session:(\S+)\s+turn:(\S+)\s+transcript:(?!-->)(\S.*?)\s*-->",
             anchor_text,
         )
         anchor = {}
@@ -688,7 +693,10 @@ def watch(
     description: str | None,
 ) -> None:
     """Watch PATHS for markdown changes and auto-index."""
+    from pymilvus.exceptions import MilvusException
+
     from .core import MemSearch
+    from .watcher import _WatchSession
 
     state_path = resolve_index_state_path(paths)
     cfg = _safe_resolve_config(
@@ -708,6 +716,7 @@ def watch(
     )
     ms = None
     watcher = None
+    session = _WatchSession()
     try:
         record_index_started(
             state_path,
@@ -726,8 +735,8 @@ def watch(
             description=description or "",
         )
 
-        # Initial index: ensure existing files are indexed before watching
-        report = _run(ms.index_with_report())
+        # The first live change reuses the embedding client from this scan.
+        report = session.loop.run_until_complete(ms.index_with_report())
         record_index_report(
             state_path,
             report,
@@ -755,7 +764,7 @@ def watch(
             )
 
         click.echo(f"Watching {len(paths)} path(s) for changes... (Ctrl+C to stop)")
-        watcher = ms.watch(on_event=_on_event, on_error=_on_error, debounce_ms=cfg.watch.debounce_ms)
+        watcher = ms.watch(on_event=_on_event, on_error=_on_error, debounce_ms=cfg.watch.debounce_ms, _session=session)
         while True:
             import time
 
@@ -786,6 +795,7 @@ def watch(
     finally:
         if watcher is not None:
             watcher.stop()
+        session.close()
         if ms is not None:
             ms.close()
 
@@ -822,6 +832,8 @@ def compact(
     milvus_token: str | None,
 ) -> None:
     """Compress stored memories into a summary."""
+    from pymilvus.exceptions import MilvusException
+
     from .core import MemSearch
 
     cfg = _safe_resolve_config(
@@ -955,6 +967,8 @@ def stats(
     milvus_token: str | None,
 ) -> None:
     """Show statistics about the index."""
+    from pymilvus.exceptions import MilvusException
+
     from .store import MilvusStore
 
     cfg = _safe_resolve_config(
@@ -1003,6 +1017,8 @@ def reset(
     milvus_token: str | None,
 ) -> None:
     """Drop all indexed data."""
+    from pymilvus.exceptions import MilvusException
+
     from .store import MilvusStore
 
     cfg = _safe_resolve_config(
@@ -1650,7 +1666,7 @@ def skills_install(name: str, paths: tuple[str, ...]) -> None:
 
 @cli.command("transcript")
 @click.argument("path", type=click.Path())
-@click.option("--turn", "-t", default=None, help="Target turn/session id (prefix match); shows surrounding context.")
+@click.option("--turn", "-t", default=None, help="Turn ID or unique prefix. Numeric step IDs must match exactly.")
 @click.option("--context", "-c", default=3, type=int, help="Turns of context to show before/after --turn.")
 @click.option("--json-output", "-j", is_flag=True, help="Output as JSON.")
 @click.option("--for-summary", is_flag=True, hidden=True)
@@ -1678,7 +1694,10 @@ def transcript_cmd(path: str, turn: str | None, context: int, json_output: bool,
     if for_summary:
         click.echo(json.dumps(transcript_mod.last_exchange(turns), ensure_ascii=False))
         return
-    turns = transcript_mod.select_turns(turns, turn, context)
+    try:
+        turns = transcript_mod.select_turns(turns, turn, context)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from None
     if json_output:
         payload = [
             {

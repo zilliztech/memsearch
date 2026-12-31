@@ -1301,6 +1301,102 @@ exit 1
     assert len(pgrep_calls) == expected_pgrep_calls
 
 
+@pytest.mark.parametrize("provider", ["native", "api"])
+@pytest.mark.parametrize("scenario", ["lag", "complete", "queued", "legacy-notification", "legacy-queued", "short"])
+def test_claude_stop_uses_completed_turn(tmp_path: Path, provider: str, scenario: str) -> None:
+    transcript = tmp_path / "session.jsonl"
+    prompt = {"type": "user", "uuid": "user-a", "promptId": "prompt-a", "message": {"content": "Question A"}}
+    queued = {"type": "user", "uuid": "user-b", "promptId": "prompt-b", "message": {"content": "Question B"}}
+    meta = {"type": "user", "isMeta": True, "message": {"content": "Injected skill instructions"}}
+    final = "Final answer A\n你好" + ("!" * 150000 if scenario == "lag" else "")
+    stop = {"transcript_path": str(transcript), "prompt_id": "prompt-a", "last_assistant_message": final}
+
+    def reply(text: str) -> dict:
+        return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+
+    rows = [prompt, meta, reply("Progress A")]
+    if scenario == "short":
+        rows = [prompt]
+    elif scenario == "queued":
+        rows += [queued, reply("Progress B")]
+    elif scenario == "legacy-notification":
+        del stop["prompt_id"], prompt["promptId"]
+        rows.append({"type": "user", "message": {"content": "<task-notification>Done</task-notification>"}})
+    elif scenario == "complete":
+        rows.append(reply(final))
+    elif scenario == "legacy-queued":
+        del stop["prompt_id"], prompt["promptId"], queued["promptId"]
+        rows += [reply(final), queued]
+    transcript.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    capture = 'cat > "$HOME/input.txt"\necho "- Saved."\n'
+    _write_executable(bindir / "claude", '#!/bin/sh\n[ "$1" = --help ] && exit 0\n' + capture)
+    _write_executable(
+        bindir / "memsearch",
+        '#!/bin/sh\nif [ "$1" = config ]; then\n'
+        f'  if [ "$3" = plugins.claude-code.summarize.provider ]; then echo {provider}; fi\n'
+        'elif [ "$1" = summarize ]; then\n' + capture + "fi\n",
+    )
+    result = subprocess.run(
+        ["bash", "plugins/claude-code/hooks/stop.sh"],
+        input=json.dumps(stop),
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "PATH": f"{bindir}:{os.environ['PATH']}",
+            "CLAUDE_PROJECT_DIR": str(tmp_path),
+            "MEMSEARCH_DIR": str(tmp_path / ".memsearch"),
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stderr == ""
+    received = (tmp_path / "input.txt").read_text(encoding="utf-8")
+    assert received.startswith("=== Transcript") == (provider == "api")
+    turn = received[received.index("[User]:") :]
+    progress = "" if scenario == "short" else "[Claude Code]: Progress A\n"
+    assert turn == f"[User]: Question A\n{progress}[Claude Code]: {final}"
+    journal = next((tmp_path / ".memsearch/memory").glob("*.md")).read_text(encoding="utf-8")
+    assert f"<!-- session:session turn:user-a transcript:{transcript} -->" in journal
+
+
+@pytest.mark.parametrize("missing", ["empty", "meta", "other-prompt"])
+def test_claude_stop_reports_missing_turn_without_content(tmp_path: Path, missing: str) -> None:
+    transcript = tmp_path / "session.jsonl"
+    row = {
+        "type": "user",
+        "uuid": "a",
+        "promptId": "old",
+        "isMeta": missing == "meta",
+        "message": {"content": "private"},
+    }
+    transcript.write_text("" if missing == "empty" else json.dumps(row) + "\n", encoding="utf-8")
+    _write_executable(tmp_path / "memsearch", "#!/bin/sh\nexit 0\n")
+    _write_executable(tmp_path / "claude", '#!/bin/sh\ntouch "$HOME/called"\n')
+    result = subprocess.run(
+        ["bash", "plugins/claude-code/hooks/stop.sh"],
+        input=json.dumps({"transcript_path": str(transcript), "prompt_id": "new", "last_assistant_message": "secret"}),
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "CLAUDE_PROJECT_DIR": str(tmp_path),
+            "MEMSEARCH_DIR": str(tmp_path / ".memsearch"),
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(result.stdout) == {}
+    assert "summary skipped" in result.stderr
+    assert "private" not in result.stderr and "secret" not in result.stderr
+    assert not (tmp_path / "called").exists()
+    assert not list((tmp_path / ".memsearch/memory").glob("*.md"))
+
+
 def test_claude_stop_hook_sends_large_native_prompt_on_stdin(tmp_path: Path) -> None:
     script = Path("plugins/claude-code/hooks/stop.sh")
     home = tmp_path / "home"
