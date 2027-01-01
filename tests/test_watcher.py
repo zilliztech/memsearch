@@ -556,3 +556,94 @@ def test_watch_callback_indexes_target_after_atomic_save(tmp_path: Path):
 
     rows = store.by_source.get(str(note.resolve()), [])
     assert any("v2 atomic body" in row["content"] for row in rows)
+
+
+def test_file_watcher_start_and_stop_are_idempotent(tmp_path: Path):
+    """Repeated start/stop calls should not raise, duplicate watches, or silently restart."""
+    watcher = FileWatcher([tmp_path], MagicMock(), debounce_ms=30)
+    with patch.object(watcher._observer, "schedule", wraps=watcher._observer.schedule) as schedule:
+        watcher.start()
+        try:
+            with watcher:
+                watcher.start()
+        finally:
+            watcher.stop()
+    assert schedule.call_count == 1
+    watcher.stop()
+    with pytest.raises(RuntimeError, match="cannot be restarted"):
+        watcher.start()
+
+    unstarted = FileWatcher([tmp_path], MagicMock(), debounce_ms=30)
+    unstarted.stop()
+    with pytest.raises(RuntimeError, match="cannot be restarted"):
+        unstarted.start()
+
+
+def test_file_watcher_cleans_up_on_partial_start_failure(tmp_path: Path):
+    """A failure during scheduling must unschedule and stop the observer."""
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    watcher = FileWatcher([dir_a, dir_b], MagicMock(), debounce_ms=30)
+    real_schedule = watcher._observer.schedule
+    calls = 0
+
+    def fail_second(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("boom")
+        return real_schedule(*args, **kwargs)
+
+    with (
+        patch.object(watcher._observer, "schedule", side_effect=fail_second),
+        patch.object(watcher._observer, "unschedule_all", wraps=watcher._observer.unschedule_all) as unschedule_all,
+        patch.object(watcher._observer, "stop", wraps=watcher._observer.stop) as stop,
+        pytest.raises(OSError, match="boom"),
+    ):
+        watcher.start()
+
+    unschedule_all.assert_called()
+    stop.assert_called_once()
+    assert not watcher._observer.emitters
+    assert not watcher._observer.is_alive()
+    with pytest.raises(RuntimeError, match="cannot be restarted"):
+        watcher.start()
+
+
+def test_memsearch_watch_context_manager_does_not_crash_or_duplicate(tmp_path: Path):
+    """``with mem.watch():`` must work without restarting the observer or duplicating watches."""
+    from memsearch.core import MemSearch
+
+    note = tmp_path / "cm.md"
+    note.write_text("# CM\n\nhello\n", encoding="utf-8")
+
+    ms = MemSearch.__new__(MemSearch)
+    ms._paths = [str(tmp_path)]
+    ms._ignore_files = []
+    ms._exclude = []
+    ms._max_chunk_size = 1500
+    ms._overlap_lines = 2
+    ms._embedder = _FakeEmbedder()
+    store = _RecordingStore()
+    ms._store = store
+
+    seen: list[tuple[str, str]] = []
+    fake_observer = MagicMock()
+    fake_observer.is_alive.return_value = True
+    with (
+        patch("memsearch.watcher.Observer", return_value=fake_observer),
+        ms.watch(on_event=lambda ev, _summary, p: seen.append((ev, p.name)), debounce_ms=30) as watcher,
+    ):
+        watcher._handler.on_modified(_make_event(str(note.resolve())))
+        _drain(watcher._handler)
+
+    fake_observer.schedule.assert_called_once()
+    fake_observer.start.assert_called_once()
+    fake_observer.stop.assert_called_once()
+    fake_observer.join.assert_called_once()
+    assert len(seen) == 1
+    assert seen[0] == ("modified", "cm.md")
+    rows = store.by_source.get(str(note.resolve()), [])
+    assert any("hello" in row["content"] for row in rows)
