@@ -554,3 +554,34 @@ def test_concurrent_open_is_not_reported_as_incompatibility(tmp_path: Path):
     finally:
         holder.kill()
         holder.wait(timeout=30)
+
+
+def test_lite_open_retries_while_locked(tmp_path: Path):
+    """Local Milvus Lite open should wait and succeed once the lock is released."""
+    db = str(tmp_path / "retry.db")
+    ready = tmp_path / "holder.ready"
+    # Hold for only 1 second after ready
+    hold_script = """
+import pathlib
+import sys
+import time
+from pymilvus import MilvusClient
+MilvusClient(uri=sys.argv[1])
+pathlib.Path(sys.argv[2]).write_text("ready")
+time.sleep(1.0)
+"""
+    holder = subprocess.Popen(
+        [sys.executable, "-c", hold_script, db, str(ready)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_until_held(holder, ready)
+        # Should succeed because wait (default 15s) > 1s hold
+        store = MilvusStore(uri=db, dimension=4, lite_open_wait=5.0)
+        store.close()
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+        holder.wait(timeout=10)
