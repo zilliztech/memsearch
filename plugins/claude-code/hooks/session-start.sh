@@ -48,15 +48,31 @@ EFFECTIVE_COLLECTION="$COLLECTION_NAME"
 CONFIG_SNAPSHOT_LOADED=false
 CORE_COMPATIBLE=true
 if memsearch_available; then
-  if ! memsearch_supports_default_collection; then
-    CORE_COMPATIBLE=false
+  # Fold the --default-collection compatibility probe into the resolved config
+  # snapshot so SessionStart boots the CLI once instead of twice on modern CLIs.
+  if [ -n "$COLLECTION_NAME" ]; then
+    if CONFIG_JSON=$(_memsearch config list --resolved --json-output --default-collection "$COLLECTION_NAME" 2>/dev/null); then
+      SNAPSHOT_PROVIDER=$(_json_val "$CONFIG_JSON" "embedding.provider" "")
+    else
+      CONFIG_JSON=""
+      SNAPSHOT_PROVIDER=""
+    fi
+    if [ -n "$SNAPSHOT_PROVIDER" ]; then
+      _MEMSEARCH_DEFAULT_COLLECTION_SUPPORT="true"
+    else
+      if ! memsearch_supports_default_collection; then
+        CORE_COMPATIBLE=false
+        CONFIG_JSON=$(_memsearch config list --resolved --json-output 2>/dev/null || true)
+        SNAPSHOT_PROVIDER=$(_json_val "$CONFIG_JSON" "embedding.provider" "")
+      fi
+    fi
+  else
+    if ! memsearch_supports_default_collection; then
+      CORE_COMPATIBLE=false
+    fi
+    CONFIG_JSON=$(_memsearch config list --resolved --json-output 2>/dev/null || true)
+    SNAPSHOT_PROVIDER=$(_json_val "$CONFIG_JSON" "embedding.provider" "")
   fi
-  _config_list_args=(config list --resolved --json-output)
-  if [ "$CORE_COMPATIBLE" = true ] && [ -n "$COLLECTION_NAME" ]; then
-    _config_list_args+=(--default-collection "$COLLECTION_NAME")
-  fi
-  CONFIG_JSON=$(_memsearch "${_config_list_args[@]}" 2>/dev/null || true)
-  SNAPSHOT_PROVIDER=$(_json_val "$CONFIG_JSON" "embedding.provider" "")
   if [ -n "$SNAPSHOT_PROVIDER" ]; then
     PROVIDER="$SNAPSHOT_PROVIDER"
     MODEL=$(_json_val "$CONFIG_JSON" "embedding.model" "")
