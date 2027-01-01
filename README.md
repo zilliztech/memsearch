@@ -43,7 +43,7 @@
 
 ---
 
-## Why memsearch?
+## 💡 Why memsearch?
 
 - 🌐 **All Platforms, One Memory** — memories flow across [Claude Code](plugins/claude-code/README.md), [Codex](plugins/codex/README.md), [Antigravity](docs/platforms/antigravity/index.md), [DeepSeek Harness](plugins/dsh/README.md), [OpenClaw](plugins/openclaw/README.md), [OpenCode](plugins/opencode/README.md), [Pi](plugins/pi/README.md), and [WorkBuddy](docs/platforms/workbuddy.md). A conversation in one agent becomes searchable context in all others — no extra setup
 - 👥 **For Agent Users**, install a plugin and get persistent memory with zero effort; **for Agent Developers**, use the full [CLI](https://zilliztech.github.io/memsearch/cli/) and [Python API](https://zilliztech.github.io/memsearch/python-api/) to build memory and harness engineering into your own agents
@@ -52,7 +52,7 @@
 
 ---
 
-## What can you use it for?
+## 🎯 What can you use it for?
 
 - **Resume debugging threads** — ask how a similar Redis, Docker, database, or deployment issue was fixed last time.
 - **Recover decision rationale** — find why the project chose one architecture, library, migration path, or API design over another.
