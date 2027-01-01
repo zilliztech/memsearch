@@ -65,7 +65,9 @@
 
 ## 📦 Installation
 
-### Step 1 — Install the CLI (required for every agent)
+### For Agent Users
+
+#### Step 1 — Install the CLI (required for every agent)
 
 Every agent plugin shells out to the `memsearch` CLI, so install it once before installing any plugin:
 
@@ -90,11 +92,11 @@ Optional embedding extras: `onnx`, `ollama`, `google`, `voyage`, `jina`, `mistra
 
 </details>
 
-### Step 2 — Install the plugin for your agent
+#### Step 2 — Install the plugin for your agent
 
 Follow **[For Agent Users](#-for-agent-users)** below and pick your agent (Claude Code, Codex, Antigravity, DeepSeek Harness, OpenClaw, OpenCode, Pi, or WorkBuddy). Each section lists the plugin install command, how to verify capture works, and how to trigger recall.
 
-### Step 3 — Configure (optional)
+#### Step 3 — Configure (optional)
 
 Defaults work out of the box: local ONNX embeddings + Milvus Lite, no extra setup. To switch embedding providers or use Zilliz Cloud / self-hosted Milvus, see [Configuration (all platforms)](#️-configuration-all-platforms) below.
 
