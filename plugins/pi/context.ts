@@ -55,23 +55,27 @@ export function isDailyJournalFile(file: string): boolean {
 }
 
 /** Recent journal excerpts as `### <date>` blocks, newest last. */
-export function getRecentMemories(memoryDir: string, count = 2, maxLinesPerFile = 30): string {
-  if (!existsSync(memoryDir)) return "";
+export function getRecentMemories(memoryDir: string, count?: number, maxLinesPerFile?: number): string {
+  return recentJournalBlocks(memoryDir, count, maxLinesPerFile).flat().join("\n");
+}
+
+function recentJournalBlocks(memoryDir: string, count = 2, maxLinesPerFile = 30): string[][] {
+  if (!existsSync(memoryDir)) return [];
 
   const files = readdirSync(memoryDir)
     .filter(isDailyJournalFile)
     .sort()
     .slice(-count);
-  if (files.length === 0) return "";
+  if (files.length === 0) return [];
 
-  const summary: string[] = [];
+  const blocks: string[][] = [];
   for (const file of files) {
     try {
       const lines = recentMemoryPreviewLines(readFileSync(join(memoryDir, file), "utf-8"), maxLinesPerFile);
-      if (lines.length > 0) summary.push(`### ${file.replace(/\.md$/, "")}`, ...lines);
+      if (lines.length > 0) blocks.push([`### ${file.replace(/\.md$/, "")}`, ...lines]);
     } catch { /* skip unreadable files */ }
   }
-  return summary.join("\n");
+  return blocks;
 }
 
 export interface MemoryContextInput {
@@ -101,18 +105,27 @@ export function buildMemoryContext(input: MemoryContextInput): string {
     header.push(`MemSearch CLI not found; ${input.hint ?? "install memsearch to enable memory."}`);
   }
 
-  const budget = MAX_CONTEXT_CHARS - header.join("\n").length - 1;
-  const recent = getRecentMemories(input.memoryDir);
+  const prefix = header.join("\n");
+  // Reserve the blank separator. Each retained line also costs one newline.
+  let charsLeft = MAX_CONTEXT_CHARS - prefix.length - 1;
+  let linesLeft = MAX_CONTEXT_LINES - header.length - 1;
   const lines: string[] = [];
-  let used = 0;
-  for (const line of recent ? recent.split("\n") : []) {
-    if (lines.length >= MAX_CONTEXT_LINES - header.length) break;
-    if (used + line.length + 1 > budget) break;
-    lines.push(line);
-    used += line.length + 1;
+  // Allocate newest first, then render chronologically with a date for each day.
+  for (const [date, ...notes] of recentJournalBlocks(input.memoryDir).reverse()) {
+    const selected: string[] = [];
+    for (const line of notes.reverse()) {
+      if (linesLeft < 2 || line.length + date.length + 2 > charsLeft) break;
+      selected.unshift(line);
+      charsLeft -= line.length + 1;
+      linesLeft--;
+    }
+    if (!selected.length) continue;
+    lines.unshift(date, ...selected);
+    charsLeft -= date.length + 1;
+    linesLeft--;
   }
 
-  return lines.length > 0 ? `${header.join("\n")}\n\n${lines.join("\n")}` : header.join("\n");
+  return lines.length ? `${prefix}\n\n${lines.join("\n")}` : prefix;
 }
 
 /** Stable hash of the injected block, used to skip no-op re-injections. */
