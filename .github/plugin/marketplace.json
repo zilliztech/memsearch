@@ -1,0 +1,11 @@
+{
+  "name": "memsearch-copilot",
+  "owner": { "name": "juliend2" },
+  "plugins": [
+    {
+      "name": "memsearch",
+      "source": "./plugins/copilot-cli",
+      "description": "Automatic Markdown memory and project-scoped recall for GitHub Copilot CLI."
+    }
+  ]
+}

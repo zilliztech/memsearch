@@ -45,6 +45,17 @@ codex --yolo
 
 [:octicons-arrow-right-24: Codex Plugin docs](platforms/codex/index.md){ .md-button }
 
+### GitHub Copilot CLI Plugin
+
+Capture completed turns as Markdown and search project history from a later Copilot session.
+
+```shell
+copilot plugin marketplace add juliend2/memsearch
+copilot plugin install memsearch@memsearch-copilot
+```
+
+[:octicons-arrow-right-24: Setup and privacy](platforms/copilot-cli.md){ .md-button }
+
 ### Antigravity Plugin
 
 Automatic Markdown memory, Hydrogen Low summaries using your Antigravity login, and skill-based search across sessions.

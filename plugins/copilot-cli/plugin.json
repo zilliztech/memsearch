@@ -1,0 +1,8 @@
+{
+  "name": "memsearch",
+  "version": "0.1.0",
+  "description": "Capture completed GitHub Copilot CLI turns to Markdown and recall project memory with memsearch.",
+  "license": "MIT",
+  "hooks": "hooks.json",
+  "skills": "skills/"
+}
