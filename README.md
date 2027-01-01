@@ -116,7 +116,7 @@ The Python API defaults to OpenAI (`OPENAI_API_KEY`); pass `embedding_provider="
 Step 1 above installed the CLI for all platforms. Choose your agent below for the plugin-specific setup.
 
 <details open>
-<summary><h3>For Claude Code Users</h3></summary>
+<summary><h3>For Claude Code Users </h3></summary>
 
 ```bash
 # Install
@@ -149,7 +149,7 @@ We discussed Redis caching before, what was the TTL we chose?
 </details>
 
 <details open>
-<summary><h3>For Codex Users</h3></summary>
+<summary><h3>Codex</h3></summary>
 
 ```bash
 # Install
@@ -177,7 +177,7 @@ $memory-recall what did we discuss about deployment?
 </details>
 
 <details open>
-<summary><h3>For Antigravity Users</h3></summary>
+<summary><h3>Antigravity</h3></summary>
 
 Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), sign in, then install the MemSearch plugin (after the CLI from Step 1):
 
@@ -192,7 +192,7 @@ Start a new Antigravity conversation in your project. Completed turns are summar
 </details>
 
 <details open>
-<summary><h3>For DeepSeek Harness Users</h3></summary>
+<summary><h3>DeepSeek Harness</h3></summary>
 
 After the CLI from Step 1, install the DSH plugin:
 
@@ -226,7 +226,7 @@ The web profile also adds a compact MemSearch dock where you can review skill ca
 </details>
 
 <details>
-<summary><h3>For OpenClaw Users</h3></summary>
+<summary><h3>OpenClaw</h3></summary>
 
 ```bash
 # Install from ClawHub
@@ -262,7 +262,7 @@ We discussed batch size limits before, what did we decide?
 </details>
 
 <details>
-<summary><h3>For OpenCode Users</h3></summary>
+<summary><h3>OpenCode</h3></summary>
 
 MemSearch gives OpenCode persistent memory across sessions. Install the plugin:
 
@@ -279,7 +279,7 @@ Ask about previous decisions or debugging sessions, and OpenCode can search memo
 </details>
 
 <details>
-<summary><h3>For Pi Users</h3></summary>
+<summary><h3>Pi</h3></summary>
 
 MemSearch gives Pi persistent memory across sessions. Install the extension package:
 
@@ -294,7 +294,7 @@ Completed turns are summarized into `.memsearch/memory/` and indexed for recall.
 </details>
 
 <details>
-<summary><h3>For WorkBuddy Users</h3></summary>
+<summary><h3>WorkBuddy</h3></summary>
 
 Follow the [WorkBuddy setup guide](docs/platforms/workbuddy.md) to install the CLI and configure a summary API provider. Then add `zilliztech/memsearch` under **Skills → Kits** and install **memsearch**.
 
