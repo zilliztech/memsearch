@@ -54,12 +54,19 @@ def _zstd_decompress(raw: bytes) -> bytes:
         zstandard = None
     if zstandard is not None:
         parts = []
-        while raw:
-            decoder = zstandard.ZstdDecompressor().decompressobj()
-            parts.append(decoder.decompress(raw))
-            if not decoder.eof:
-                raise RuntimeError("incomplete zstd frame in session log")
-            raw = decoder.unused_data
+        # unused_data copies the rest of the input at every frame boundary.
+        # Feed bounded chunks so each append doesn't copy the entire remaining log.
+        chunk_size = 4096
+        decoder = None
+        for start in range(0, len(raw), chunk_size):
+            chunk = raw[start : start + chunk_size]
+            while chunk:
+                if decoder is None or decoder.eof:
+                    decoder = zstandard.ZstdDecompressor().decompressobj()
+                parts.append(decoder.decompress(chunk))
+                chunk = decoder.unused_data
+        if decoder is not None and not decoder.eof:
+            raise RuntimeError("incomplete zstd frame in session log")
         return b"".join(parts)
     zstd_bin = shutil.which("zstd")
     if not zstd_bin:

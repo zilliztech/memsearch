@@ -328,6 +328,18 @@ def _parser_module():
     return module
 
 
+def test_frame_spanning_input_chunks() -> None:
+    zstandard = pytest.importorskip("zstandard")
+    parser = _parser_module()
+    compressor = zstandard.ZstdCompressor(write_content_size=False, write_checksum=True)
+    # A file read can span chunks even when the adjacent events are small.
+    data = SCRIPT.read_bytes() + Path(__file__).read_bytes()
+    frames = [compressor.compress(part) for part in (data[:1], data[1:-1], data[-1:])]
+    assert parser._zstd_decompress(b"".join(frames)) == data
+    with pytest.raises(RuntimeError, match="incomplete zstd frame"):
+        parser._zstd_decompress(frames[0] + frames[1][:-1])
+
+
 @pytest.mark.skipif(not shutil.which("zstd"), reason="requires system zstd command")
 @pytest.mark.parametrize("content_size", [True, False])
 def test_system_decoder_reads_all_frames(tmp_path: Path, content_size: bool, monkeypatch) -> None:
