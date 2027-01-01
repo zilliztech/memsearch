@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from memsearch.store import MilvusStore, _local_open_error_message
+from memsearch.store import MilvusStore, _local_open_error_message, resolve_analyzer_params
 
 
 @pytest.fixture
@@ -554,3 +554,66 @@ def test_concurrent_open_is_not_reported_as_incompatibility(tmp_path: Path):
     finally:
         holder.kill()
         holder.wait(timeout=30)
+
+
+def test_resolve_analyzer_params():
+    assert resolve_analyzer_params(None, is_lite=True) is None
+    assert resolve_analyzer_params("", is_lite=True) is None
+    assert resolve_analyzer_params("  ", is_lite=False) is None
+    assert resolve_analyzer_params("standard", is_lite=True) == {"type": "standard"}
+    assert resolve_analyzer_params("STANDARD", is_lite=False) == {"type": "standard"}
+    assert resolve_analyzer_params("chinese", is_lite=True) == {"tokenizer": "jieba"}
+    assert resolve_analyzer_params("chinese", is_lite=False) == {"type": "chinese"}
+    assert resolve_analyzer_params("english", is_lite=False) == {"type": "english"}
+
+    custom = {"tokenizer": "jieba", "filter": [{"type": "stop", "stop_words": ["的"]}]}
+    resolved_custom = resolve_analyzer_params(custom, is_lite=True)
+    assert resolved_custom == custom
+    assert resolved_custom is not custom
+
+    with pytest.raises(ValueError, match="not supported by local Milvus Lite"):
+        resolve_analyzer_params("english", is_lite=True)
+    with pytest.raises(ValueError, match="bm25_analyzer"):
+        resolve_analyzer_params("unknown", is_lite=False)
+    with pytest.raises(ValueError, match="must not be empty"):
+        resolve_analyzer_params({}, is_lite=False)
+
+
+def test_store_standard_analyzer_persists_in_milvus_lite(tmp_path: Path):
+    db = tmp_path / "std_analyzer.db"
+    s = MilvusStore(uri=str(db), dimension=4, bm25_analyzer="standard", _create_if_missing=True)
+    try:
+        info = s._connected_client().describe_collection(s._collection)
+        content_field = next(f for f in info["fields"] if f["name"] == "content")
+        assert content_field["params"]["analyzer_params"] == '{"type": "standard"}'
+    finally:
+        s.close()
+
+
+def test_store_chinese_analyzer_missing_jieba_gives_actionable_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import importlib.util
+
+    if importlib.util.find_spec("jieba") is not None:
+        pytest.skip("jieba is installed in this environment")
+
+    db = tmp_path / "zh_missing_jieba.db"
+    with pytest.raises(RuntimeError, match="pip install jieba"):
+        MilvusStore(uri=str(db), dimension=4, bm25_analyzer="chinese", _create_if_missing=True)
+
+
+def test_store_warns_on_existing_collection_analyzer_mismatch(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    db = tmp_path / "mismatch.db"
+    s1 = MilvusStore(uri=str(db), dimension=4, _create_if_missing=True)
+    s1.close()
+
+    with caplog.at_level("WARNING", logger="memsearch.store"):
+        s2 = MilvusStore(uri=str(db), dimension=4, bm25_analyzer="chinese")
+        s2.close()
+    assert "BM25 analyzer mismatch" in caplog.text
+    assert "memsearch reset --yes" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="memsearch.store"):
+        s3 = MilvusStore(uri=str(db), dimension=4, bm25_analyzer="standard")
+        s3.close()
+    assert "BM25 analyzer mismatch" not in caplog.text

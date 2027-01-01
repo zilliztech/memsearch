@@ -25,6 +25,7 @@ from typing import Any
 import tomli_w
 
 from .chunker import validate_max_chunk_size
+from .store import validate_bm25_analyzer
 
 GLOBAL_CONFIG_PATH = Path("~/.memsearch/config.toml").expanduser()
 PROJECT_CONFIG_PATH = Path(".memsearch.toml")
@@ -51,6 +52,7 @@ _LIST_FIELDS = {"paths", "ignore_files", "exclude"}
 # to low-risk local indexing knobs.
 _PROJECT_CONFIG_ALLOWED_PATHS = {
     ("milvus", "collection"),
+    ("milvus", "bm25_analyzer"),
     ("embedding", "batch_size"),
     ("chunking", "max_chunk_size"),
     ("chunking", "overlap_lines"),
@@ -65,6 +67,13 @@ class MilvusConfig:
     uri: str = "~/.memsearch/milvus.db"
     token: str = ""
     collection: str = "memsearch_chunks"
+    bm25_analyzer: str = ""  # "" (Milvus default) | "standard" | "english" | "chinese"
+
+    def __post_init__(self) -> None:
+        try:
+            self.bm25_analyzer = validate_bm25_analyzer(self.bm25_analyzer)
+        except ValueError as exc:
+            raise ConfigParseError(f"milvus.{exc}") from exc
 
 
 @dataclass
@@ -733,6 +742,8 @@ def set_config_value(key: str, value: Any, *, project: bool = False) -> None:
         value = int(value)
     if key == "chunking.max_chunk_size":
         validate_max_chunk_size(value)
+    if key == "milvus.bm25_analyzer":
+        value = validate_bm25_analyzer(value)
     if field_name in _BOOL_FIELDS and isinstance(value, str):
         normalized = value.strip().lower()
         if normalized in {"1", "true", "yes", "on"}:

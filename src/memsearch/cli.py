@@ -74,6 +74,7 @@ _PARAM_MAP = {
     "collection": "milvus.collection",
     "milvus_uri": "milvus.uri",
     "milvus_token": "milvus.token",
+    "bm25_analyzer": "milvus.bm25_analyzer",
     "llm_provider": "llm.provider",
     "llm_model": "llm.model",
     "prompt_file": "prompts.compact",
@@ -129,6 +130,7 @@ def _cfg_to_memsearch_kwargs(
         "milvus_uri": cfg.milvus.uri,
         "milvus_token": cfg.milvus.token or None,
         "collection": cfg.milvus.collection,
+        "bm25_analyzer": cfg.milvus.bm25_analyzer or None,
         "max_chunk_size": cfg.chunking.max_chunk_size,
         "overlap_lines": cfg.chunking.overlap_lines,
         "ignore_files": _merge_unique(cfg.indexing.ignore_files, extra_ignore_files),
@@ -230,6 +232,11 @@ def _common_options(f):
     )(f)
     f = click.option("--milvus-uri", default=None, help="Milvus connection URI.")(f)
     f = click.option("--milvus-token", default=None, help="Milvus auth token.")(f)
+    f = click.option(
+        "--bm25-analyzer",
+        default=None,
+        help="Milvus BM25 analyzer preset (standard, english, chinese).",
+    )(f)
     return f
 
 
@@ -282,6 +289,7 @@ def index(
     default_collection: str | None,
     milvus_uri: str | None,
     milvus_token: str | None,
+    bm25_analyzer: str | None,
     ignore_files: tuple[str, ...],
     exclude_patterns: tuple[str, ...],
     force: bool,
@@ -304,6 +312,7 @@ def index(
             collection=collection,
             milvus_uri=milvus_uri,
             milvus_token=milvus_token,
+            bm25_analyzer=bm25_analyzer,
             max_chunk_size=max_chunk_size,
         ),
         default_overrides=_build_cli_overrides(collection=default_collection),
@@ -387,6 +396,7 @@ def search(
     default_collection: str | None,
     milvus_uri: str | None,
     milvus_token: str | None,
+    bm25_analyzer: str | None,
     reranker_model: str | None,
     json_output: bool,
 ) -> None:
@@ -405,6 +415,7 @@ def search(
             collection=collection,
             milvus_uri=milvus_uri,
             milvus_token=milvus_token,
+            bm25_analyzer=bm25_analyzer,
             reranker_model=reranker_model,
         ),
         default_overrides=_build_cli_overrides(collection=default_collection),
@@ -480,6 +491,7 @@ def expand(
     default_collection: str | None,
     milvus_uri: str | None,
     milvus_token: str | None,
+    bm25_analyzer: str | None,
 ) -> None:
     """Expand a memory chunk to show full context. [Claude Code plugin: L2]
 
@@ -503,6 +515,7 @@ def expand(
             collection=collection,
             milvus_uri=milvus_uri,
             milvus_token=milvus_token,
+            bm25_analyzer=bm25_analyzer,
         ),
         default_overrides=_build_cli_overrides(collection=default_collection),
     )
@@ -686,6 +699,7 @@ def watch(
     default_collection: str | None,
     milvus_uri: str | None,
     milvus_token: str | None,
+    bm25_analyzer: str | None,
     ignore_files: tuple[str, ...],
     exclude_patterns: tuple[str, ...],
     debounce_ms: int | None,
@@ -709,6 +723,7 @@ def watch(
             collection=collection,
             milvus_uri=milvus_uri,
             milvus_token=milvus_token,
+            bm25_analyzer=bm25_analyzer,
             debounce_ms=debounce_ms,
             max_chunk_size=max_chunk_size,
         ),
@@ -830,6 +845,7 @@ def compact(
     default_collection: str | None,
     milvus_uri: str | None,
     milvus_token: str | None,
+    bm25_analyzer: str | None,
 ) -> None:
     """Compress stored memories into a summary."""
     from pymilvus.exceptions import MilvusException
@@ -846,6 +862,7 @@ def compact(
             collection=collection,
             milvus_uri=milvus_uri,
             milvus_token=milvus_token,
+            bm25_analyzer=bm25_analyzer,
             llm_provider=llm_provider,
             llm_model=llm_model,
             prompt_file=prompt_file,

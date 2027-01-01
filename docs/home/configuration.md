@@ -29,7 +29,7 @@ worktree scopes or migrate previously derived collections automatically.
 
 Since v0.4.11, project-level `.memsearch.toml` is intentionally restricted
 before it is merged. It can only set low-risk local indexing keys:
-`milvus.collection`, `embedding.batch_size`, `chunking.max_chunk_size`,
+`milvus.collection`, `milvus.bm25_analyzer`, `embedding.batch_size`, `chunking.max_chunk_size`,
 `chunking.overlap_lines`, `indexing.ignore_files`, `indexing.exclude`, and
 `watch.debounce_ms`. Put trusted settings such as provider routing, API
 endpoints, API keys, prompt files, and `plugins.*` automation in global config
@@ -170,6 +170,38 @@ memsearch config set milvus.token "your-api-key"
     ```bash
     memsearch config set milvus.uri http://localhost:19530
     ```
+
+### BM25 Analyzer (CJK / Language Tokenization)
+
+By default (`milvus.bm25_analyzer = ""`), Milvus uses its default whitespace-based
+`standard` analyzer for BM25 full-text search. For Chinese or CJK-heavy
+knowledge bases, set `milvus.bm25_analyzer` to `chinese`:
+
+```bash
+# Global
+memsearch config set milvus.bm25_analyzer chinese
+
+# Or per-project in .memsearch.toml
+memsearch config set milvus.bm25_analyzer chinese --project
+```
+
+Supported presets:
+
+| Preset | Milvus Server / Zilliz Cloud | Local Milvus Lite |
+|--------|------------------------------|-------------------|
+| `""` (default) | Milvus default analyzer | Milvus default analyzer |
+| `standard` | `{"type": "standard"}` | `{"type": "standard"}` |
+| `chinese` | Built-in `{"type": "chinese"}` (Jieba) | `{"tokenizer": "jieba"}` (requires `pip install jieba`) |
+| `english` | Built-in `{"type": "english"}` (stemmer + stop words) | Not supported — use Milvus Server or Zilliz Cloud |
+
+Because analyzer parameters are fixed when a Milvus collection is created,
+changing `milvus.bm25_analyzer` on an existing collection requires dropping and
+rebuilding the index:
+
+```bash
+memsearch reset --yes
+memsearch index ./memory/
+```
 
 ## View Current Config
 

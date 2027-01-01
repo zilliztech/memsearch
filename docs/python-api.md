@@ -32,6 +32,7 @@ MemSearch(
     milvus_uri="~/.memsearch/milvus.db",
     milvus_token=None,
     collection="memsearch_chunks",
+    bm25_analyzer=None,
     max_chunk_size=1500,
     overlap_lines=2,
     ignore_files=None,
@@ -51,6 +52,7 @@ MemSearch(
 | `milvus_uri` | `str` | `"~/.memsearch/milvus.db"` | Milvus connection URI — local `.db` path for Milvus Lite (Linux/macOS only), `http://host:port` for Milvus Server, or `https://*.zillizcloud.com` for Zilliz Cloud |
 | `milvus_token` | `str \| None` | `None` | Auth token for Milvus Server or Zilliz Cloud |
 | `collection` | `str` | `"memsearch_chunks"` | Milvus collection name. Use different names to isolate agents sharing the same backend |
+| `bm25_analyzer` | `str \| dict \| None` | `None` | Optional Milvus BM25 text analyzer: `"standard"`, `"english"`, `"chinese"`, or a raw Milvus `analyzer_params` dict |
 | `max_chunk_size` | `int` | `1500` | Maximum chunk size in characters (at least 1) |
 | `overlap_lines` | `int` | `2` | Overlapping lines between adjacent chunks |
 | `ignore_files` | `list[str] \| None` | `None` | Ignore filenames discovered within each directory index root, for example `[".gitignore"]` |

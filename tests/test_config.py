@@ -30,6 +30,7 @@ def test_default_config():
     cfg = MemSearchConfig()
     assert cfg.milvus.uri == "~/.memsearch/milvus.db"
     assert cfg.milvus.collection == "memsearch_chunks"
+    assert cfg.milvus.bm25_analyzer == ""
     assert cfg.embedding.provider == "openai"
     assert cfg.chunking.max_chunk_size == 1500
     assert cfg.chunking.overlap_lines == 2
@@ -867,3 +868,29 @@ def test_resolve_invalid_project_chunk_size(tmp_path: Path, monkeypatch: pytest.
     with pytest.raises(ConfigParseError, match=r"chunking\.max_chunk_size"):
         resolve_config()
     assert resolve_config({"chunking": {"max_chunk_size": 1}}).chunking.max_chunk_size == 1
+
+
+def test_set_and_resolve_project_bm25_analyzer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project_path = tmp_path / ".memsearch.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", tmp_path / "global.toml")
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", project_path)
+
+    set_config_value("milvus.bm25_analyzer", " Chinese ", project=True)
+    assert load_config_file(project_path)["milvus"]["bm25_analyzer"] == "chinese"
+    assert resolve_config().milvus.bm25_analyzer == "chinese"
+
+    set_config_value("milvus.bm25_analyzer", "", project=True)
+    assert resolve_config().milvus.bm25_analyzer == ""
+
+
+def test_invalid_bm25_analyzer_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    project_path = tmp_path / ".memsearch.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", tmp_path / "global.toml")
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", project_path)
+
+    with pytest.raises(ValueError, match="bm25_analyzer"):
+        set_config_value("milvus.bm25_analyzer", "klingon", project=True)
+
+    save_config({"milvus": {"bm25_analyzer": "klingon"}}, project_path)
+    with pytest.raises(ConfigParseError, match=r"milvus\.bm25_analyzer"):
+        resolve_config()
