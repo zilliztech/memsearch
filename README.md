@@ -43,7 +43,7 @@
 
 ---
 
-### Why memsearch?
+## 💡 Why memsearch?
 
 - 🌐 **All Platforms, One Memory** — memories flow across [Claude Code](plugins/claude-code/README.md), [Codex](plugins/codex/README.md), [Antigravity](docs/platforms/antigravity/index.md), [DeepSeek Harness](plugins/dsh/README.md), [OpenClaw](plugins/openclaw/README.md), [OpenCode](plugins/opencode/README.md), [Pi](plugins/pi/README.md), and [WorkBuddy](docs/platforms/workbuddy.md). A conversation in one agent becomes searchable context in all others — no extra setup
 - 👥 **For Agent Users**, install a plugin and get persistent memory with zero effort; **for Agent Developers**, use the full [CLI](https://zilliztech.github.io/memsearch/cli/) and [Python API](https://zilliztech.github.io/memsearch/python-api/) to build memory and harness engineering into your own agents
@@ -52,12 +52,71 @@
 
 ---
 
+## 🎯 What can you use it for?
+
+- **Resume debugging threads** — ask how a similar Redis, Docker, database, or deployment issue was fixed last time.
+- **Recover decision rationale** — find why the project chose one architecture, library, migration path, or API design over another.
+- **Trace feature history** — understand how a feature evolved across sessions, including the files changed and tradeoffs discussed.
+- **Do code archaeology** — ask when and why a module, config, or workflow was changed before touching it again.
+- **Find the right session to resume** — ask which previous conversation covered a topic, recover the relevant context, and continue from there.
+- **Carry context across agents** — keep your agents working from the same project memory.
+
+---
+
+## 📦 Installation
+
+### For Agent Users
+
+#### Step 1 — Install the CLI (required for every agent)
+
+Every agent plugin shells out to the `memsearch` CLI, so install it once before installing any plugin:
+
+```bash
+uv tool install "memsearch[onnx]"            # first-time install
+uv tool install --upgrade "memsearch[onnx]"  # upgrade an existing install
+```
+
+The `[onnx]` extra provides local ONNX embeddings (bge-m3, no API key) and is what the plugin guides assume. If your shell cannot find `memsearch` afterward, run `uv tool update-shell` and open a new terminal.
+
+<details>
+<summary><b>Other ways to install the CLI</b> (pipx, pip, other embedding providers)</summary>
+
+```bash
+pipx install "memsearch[onnx]"             # via pipx
+pipx upgrade memsearch                     # upgrade with pipx
+pip install "memsearch[onnx]"              # plain pip (recommended inside a virtualenv)
+pip install --upgrade "memsearch[onnx]"    # upgrade with pip
+```
+
+Optional embedding extras: `onnx`, `ollama`, `google`, `voyage`, `jina`, `mistral`, `local`, `anthropic`, or `all`. Combine several as `"memsearch[onnx,ollama]"`. OpenAI is the default provider and is always installed, so it needs no extra.
+
+</details>
+
+#### Step 2 — Install the plugin for your agent
+
+Follow **[For Agent Users](#-for-agent-users)** below and pick your agent (Claude Code, Codex, Antigravity, DeepSeek Harness, OpenClaw, OpenCode, Pi, or WorkBuddy). Each section lists the plugin install command, how to verify capture works, and how to trigger recall.
+
+#### Step 3 — Configure (optional)
+
+Defaults work out of the box: local ONNX embeddings + Milvus Lite, no extra setup. To switch embedding providers or use Zilliz Cloud / self-hosted Milvus, see [Configuration](#️-configuration) below.
+
+### Using memsearch as a Python library (Agent Developers)
+
+```bash
+uv add "memsearch[onnx]"             # via uv, adds to pyproject.toml
+pip install "memsearch[onnx]"        # inside an activated venv
+```
+
+The Python API defaults to OpenAI (`OPENAI_API_KEY`); pass `embedding_provider="onnx"` for local embeddings, or install the matching extra (e.g. `[onnx]`, `[ollama]`, `[all]`).
+
+---
+
 ## 🧑‍💻 For Agent Users
 
-Choose your agent below for installation and configuration.
+Step 1 above installed the CLI for all platforms. Choose your agent below for the plugin-specific setup.
 
-<details open>
-<summary><h3>For Claude Code Users</h3></summary>
+<details>
+<summary><h3>Claude Code</h3></summary>
 
 ```bash
 # Install
@@ -89,8 +148,8 @@ We discussed Redis caching before, what was the TTL we chose?
 
 </details>
 
-<details open>
-<summary><h3>For Codex Users</h3></summary>
+<details>
+<summary><h3>Codex</h3></summary>
 
 ```bash
 # Install
@@ -117,13 +176,12 @@ $memory-recall what did we discuss about deployment?
 
 </details>
 
-<details open>
-<summary><h3>For Antigravity Users</h3></summary>
+<details>
+<summary><h3>Antigravity</h3></summary>
 
-Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), sign in, then install MemSearch:
+Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), sign in, then install the MemSearch plugin (after the CLI from Step 1):
 
 ```bash
-uv tool install --upgrade "memsearch[onnx]"
 agy plugin install https://github.com/zilliztech/memsearch/tree/main/plugins/antigravity
 ```
 
@@ -133,11 +191,12 @@ Start a new Antigravity conversation in your project. Completed turns are summar
 
 </details>
 
-<details open>
-<summary><h3>For DeepSeek Harness Users</h3></summary>
+<details>
+<summary><h3>DeepSeek Harness</h3></summary>
+
+After the CLI from Step 1, install the DSH plugin:
 
 ```bash
-uv tool install "memsearch[onnx]"
 dsh plugin --profile web add @zilliz/memsearch-dsh
 ```
 
@@ -167,7 +226,7 @@ The web profile also adds a compact MemSearch dock where you can review skill ca
 </details>
 
 <details>
-<summary><h3>For OpenClaw Users</h3></summary>
+<summary><h3>OpenClaw</h3></summary>
 
 ```bash
 # Install from ClawHub
@@ -203,7 +262,7 @@ We discussed batch size limits before, what did we decide?
 </details>
 
 <details>
-<summary><h3>For OpenCode Users</h3></summary>
+<summary><h3>OpenCode</h3></summary>
 
 MemSearch gives OpenCode persistent memory across sessions. Install the plugin:
 
@@ -220,7 +279,7 @@ Ask about previous decisions or debugging sessions, and OpenCode can search memo
 </details>
 
 <details>
-<summary><h3>For Pi Users</h3></summary>
+<summary><h3>Pi (pi-coding-agent)</h3></summary>
 
 MemSearch gives Pi persistent memory across sessions. Install the extension package:
 
@@ -235,126 +294,11 @@ Completed turns are summarized into `.memsearch/memory/` and indexed for recall.
 </details>
 
 <details>
-<summary><h3>For WorkBuddy Users</h3></summary>
+<summary><h3>WorkBuddy</h3></summary>
 
 Follow the [WorkBuddy setup guide](docs/platforms/workbuddy.md) to install the CLI and configure a summary API provider. Then add `zilliztech/memsearch` under **Skills → Kits** and install **memsearch**.
 
 </details>
-
-### ⚙️ Configuration (all platforms)
-
-All plugins share the same memsearch backend. Configure once, works everywhere.
-
-#### Embedding
-
-Use **ONNX bge-m3** for local CPU embeddings with no API key. On first launch the model (~558 MB) is downloaded from HuggingFace Hub.
-
-```bash
-memsearch config set embedding.provider onnx     # local, free
-memsearch config set embedding.provider openai   # needs OPENAI_API_KEY
-memsearch config set embedding.provider ollama   # local, any model
-```
-
-> All providers and models: [Configuration — Embedding Provider](https://zilliztech.github.io/memsearch/home/configuration/#embedding-provider)
-
-#### Milvus Backend
-
-Just change `milvus_uri` (and optionally `milvus_token`) to switch between deployment modes:
-
-**Milvus Lite** (default) — zero config, single file. Great for getting started:
-
-```bash
-# Works out of the box, no setup needed
-memsearch config get milvus.uri   # → ~/.memsearch/milvus.db
-```
-
-⭐ **Zilliz Cloud** (recommended) — fully managed, [free tier available](https://cloud.zilliz.com/signup?utm_source=github&utm_medium=referral&utm_campaign=memsearch-readme) — [sign up](https://cloud.zilliz.com/signup?utm_source=github&utm_medium=referral&utm_campaign=memsearch-readme) 👇:
-
-```bash
-memsearch config set milvus.uri "https://in03-xxx.api.gcp-us-west1.zillizcloud.com"
-memsearch config set milvus.token "your-api-key"
-```
-
-<details>
-<summary>⭐ Sign up for a free Zilliz Cloud cluster</summary>
-
-You can [sign up](https://cloud.zilliz.com/signup?utm_source=github&utm_medium=referral&utm_campaign=memsearch-readme) on Zilliz Cloud to get a free cluster and API key.
-
-![Sign up and get API key](https://raw.githubusercontent.com/zilliztech/claude-context/master/assets/signup_and_get_apikey.png)
-
-</details>
-
-<details>
-<summary>Self-hosted Milvus Server (Docker) — for advanced users</summary>
-
-For multi-user or team environments with a dedicated Milvus instance. Requires Docker. See the [official installation guide](https://milvus.io/docs/install_standalone-docker-compose.md).
-
-```bash
-memsearch config set milvus.uri http://localhost:19530
-```
-
-</details>
-
-> 📖 Full configuration guide: [Configuration](https://zilliztech.github.io/memsearch/home/configuration/) · [Platform comparison](https://zilliztech.github.io/memsearch/platforms/)
-
-#### Capture Summarization Routing
-
-For agents with a native summarizer, you can override its model:
-
-```bash
-memsearch config set plugins.codex.summarize.model gpt-5.1-codex-mini
-memsearch config set plugins.opencode.summarize.model anthropic/claude-haiku
-memsearch config set plugins.pi.summarize.model anthropic/claude-haiku
-```
-
-Advanced users can route plugin summarization through a memsearch-managed API provider:
-
-```bash
-memsearch config set llm.providers.openai.type openai
-memsearch config set llm.providers.openai.model gpt-6-luna
-memsearch config set llm.providers.openai.api_key env:OPENAI_API_KEY
-memsearch config set plugins.codex.summarize.provider openai
-```
-
-[WorkBuddy](docs/platforms/workbuddy.md#configure-memory) requires a named API provider for summaries. For other platforms, leave `plugins.<platform>.summarize.provider` empty to preserve the platform's default behavior. Claude Code, Codex, Antigravity, OpenClaw, OpenCode, and Pi also accept `native`; DSH selects its headless-agent backend when the provider is unset. Plugin-specific summarize settings do not fall back to `llm.model`.
-
-You can also disable automatic capture globally for a platform while keeping the plugin installed:
-
-```bash
-memsearch config set plugins.codex.summarize.enabled false
-```
-
-#### Advanced Memory Maintenance
-
-Your agent can keep two higher-level notes current in the background: **`PROJECT.md`** — durable project state (active threads, decisions, risks, next steps) — and **`USER.md`** — your reusable preferences, working style, and recurring goals. They refresh after a session only when the journals changed and a minimum interval has passed, and they are **off by default**.
-
-Turn them on by asking your agent — *"enable MemSearch's PROJECT.md and USER.md maintenance"* — and it configures them through the `memory-config` skill, which can also choose the model/provider, the interval, and custom prompts, or diagnose the current setup. Prefer editing files? The settings live under `[plugins.<agent>.project_review]` and `[plugins.<agent>.user_profile]` in your MemSearch config (both read `.memsearch/memory` and write `.memsearch/PROJECT.md` / `.memsearch/USER.md` by default).
-
-If a background maintenance task seems silent, check `.memsearch/.maintenance-state.json` or ask the `memory-config` skill to inspect it; failed runs record `last_error` and retry on the next due run because failed input digests are not marked successful.
-
-#### Skills from Memory
-
-Beyond the episodic journals and the semantic `PROJECT.md` / `USER.md` notes, MemSearch grows a third memory layer — **procedural memory**: your agent turns the workflows you repeat into reusable, installable skills. You drive it entirely through your agent, in natural language — nothing to memorize:
-
-- *"Make a skill out of what we just did."* — the agent drafts a skill from the session (reading the original transcript so the steps are exact, not guessed), saves it as a candidate, and offers to install it.
-- *"What skill candidates do I have? Install the deploy one."* — the agent lists candidates and installs the one you pick into its own skill directory, where it becomes a real `/`-command.
-
-<p align="center">
-  <img width="1086" height="752" alt="MemSearch skill distillation demo" src="https://github.com/user-attachments/assets/39a90f1c-54e3-4c7a-b168-051f0e096d39">
-</p>
-
-Under the hood, candidates live in a git-tracked `.memsearch/skill-candidates/` store — diffable and revertible, and **inert until you install one** (that step is always yours). An optional background pass can also mine recurring workflows from your history on its own. Distilled skills follow the [Agent Skills](https://agentskills.io) open standard, so one capture is portable across Claude Code, Codex, Antigravity, DSH, OpenClaw, OpenCode, Pi, and other compatible agents.
-
-**Turning it on is also just a sentence:** ask your agent *"enable MemSearch skill distillation"* (or *"make it more eager"*) and it configures things through the `memory-config` skill — it's off by default. Prefer editing files? The same settings live under `[plugins.<agent>.memory_to_skill]` in your MemSearch config. Full guide: **[Skills from Memory](https://zilliztech.github.io/memsearch/home/skills-from-memory/)**.
-
-### What can you use it for?
-
-- **Resume debugging threads** — ask how a similar Redis, Docker, database, or deployment issue was fixed last time.
-- **Recover decision rationale** — find why the project chose one architecture, library, migration path, or API design over another.
-- **Trace feature history** — understand how a feature evolved across sessions, including the files changed and tradeoffs discussed.
-- **Do code archaeology** — ask when and why a module, config, or workflow was changed before touching it again.
-- **Find the right session to resume** — ask which previous conversation covered a topic, recover the relevant context, and continue from there.
-- **Carry context across agents** — keep your agents working from the same project memory.
 
 ---
 
@@ -455,39 +399,6 @@ User: "What did we discuss about batch size?"
                 │  rebuildable     │
                 └──────────────────┘
 ```
-
-### 📦 Installation
-
-```bash
-# Install as a global CLI tool — recommended when you mainly use the
-# `memsearch` command or any of the agent plugins (Claude Code, Codex,
-# DSH, OpenClaw, OpenCode, Pi, WorkBuddy), which all shell out to the CLI.
-uv tool install memsearch       # via uv
-pipx install memsearch          # via pipx
-pip install memsearch           # plain pip
-
-# Install as a project dependency — use this if you want to import
-# `memsearch` from your own Python code (e.g. via the MemSearch class).
-uv add memsearch                # via uv, adds to pyproject.toml
-pip install memsearch           # into an activated venv
-```
-
-<details>
-<summary><b>Optional embedding providers</b></summary>
-
-```bash
-# Install local ONNX support for the CLI
-uv tool install "memsearch[onnx]"
-pipx install "memsearch[onnx]"
-pip install "memsearch[onnx]"
-
-# As a project dependency
-uv add "memsearch[onnx]"
-
-# Other options: [openai], [google], [voyage], [jina], [mistral], [ollama], [local], [all]
-```
-
-</details>
 
 ### 🐍 Python API — Give Your Agent Memory
 
@@ -707,11 +618,113 @@ memsearch reset --yes                              # drop all indexed data and r
 
 ## ⚙️ Configuration
 
-Embedding and Milvus backend settings → [Configuration (all platforms)](#️-configuration-all-platforms)
+All plugins share the same memsearch backend. Configure once, works everywhere.
 
 Collection priority: integration-derived default → `~/.memsearch/config.toml` → `.memsearch.toml` → explicit `--collection` or Python argument. Without an integration-derived default, the built-in collection is used.
 
-> 📖 Full config guide: [Configuration](https://zilliztech.github.io/memsearch/home/configuration/)
+> 📖 Full config guide: [Configuration](https://zilliztech.github.io/memsearch/home/configuration/) · [Platform comparison](https://zilliztech.github.io/memsearch/platforms/)
+
+### Embedding
+
+Use **ONNX bge-m3** for local CPU embeddings with no API key. On first launch the model (~558 MB) is downloaded from HuggingFace Hub.
+
+```bash
+memsearch config set embedding.provider onnx     # local, free
+memsearch config set embedding.provider openai   # needs OPENAI_API_KEY
+memsearch config set embedding.provider ollama   # local, any model
+```
+
+> All providers and models: [Configuration — Embedding Provider](https://zilliztech.github.io/memsearch/home/configuration/#embedding-provider)
+
+### Milvus Backend
+
+Just change `milvus_uri` (and optionally `milvus_token`) to switch between deployment modes:
+
+**Milvus Lite** (default) — zero config, single file. Great for getting started:
+
+```bash
+# Works out of the box, no setup needed
+memsearch config get milvus.uri   # → ~/.memsearch/milvus.db
+```
+
+⭐ **Zilliz Cloud** (recommended) — fully managed, [free tier available](https://cloud.zilliz.com/signup?utm_source=github&utm_medium=referral&utm_campaign=memsearch-readme) — [sign up](https://cloud.zilliz.com/signup?utm_source=github&utm_medium=referral&utm_campaign=memsearch-readme) 👇:
+
+```bash
+memsearch config set milvus.uri "https://in03-xxx.api.gcp-us-west1.zillizcloud.com"
+memsearch config set milvus.token "your-api-key"
+```
+
+<details>
+<summary>⭐ Sign up for a free Zilliz Cloud cluster</summary>
+
+You can [sign up](https://cloud.zilliz.com/signup?utm_source=github&utm_medium=referral&utm_campaign=memsearch-readme) on Zilliz Cloud to get a free cluster and API key.
+
+![Sign up and get API key](https://raw.githubusercontent.com/zilliztech/claude-context/master/assets/signup_and_get_apikey.png)
+
+</details>
+
+<details>
+<summary>Self-hosted Milvus Server (Docker) — for advanced users</summary>
+
+For multi-user or team environments with a dedicated Milvus instance. Requires Docker. See the [official installation guide](https://milvus.io/docs/install_standalone-docker-compose.md).
+
+```bash
+memsearch config set milvus.uri http://localhost:19530
+```
+
+</details>
+
+> 📖 Full configuration guide: [Configuration](https://zilliztech.github.io/memsearch/home/configuration/) · [Platform comparison](https://zilliztech.github.io/memsearch/platforms/)
+
+### Capture Summarization Routing
+
+For agents with a native summarizer, you can override its model:
+
+```bash
+memsearch config set plugins.codex.summarize.model gpt-5.1-codex-mini
+memsearch config set plugins.opencode.summarize.model anthropic/claude-haiku
+memsearch config set plugins.pi.summarize.model anthropic/claude-haiku
+```
+
+Advanced users can route plugin summarization through a memsearch-managed API provider:
+
+```bash
+memsearch config set llm.providers.openai.type openai
+memsearch config set llm.providers.openai.model gpt-6-luna
+memsearch config set llm.providers.openai.api_key env:OPENAI_API_KEY
+memsearch config set plugins.codex.summarize.provider openai
+```
+
+[WorkBuddy](docs/platforms/workbuddy.md#configure-memory) requires a named API provider for summaries. For other platforms, leave `plugins.<platform>.summarize.provider` empty to preserve the platform's default behavior. Claude Code, Codex, Antigravity, OpenClaw, OpenCode, and Pi also accept `native`; DSH selects its headless-agent backend when the provider is unset. Plugin-specific summarize settings do not fall back to `llm.model`.
+
+You can also disable automatic capture globally for a platform while keeping the plugin installed:
+
+```bash
+memsearch config set plugins.codex.summarize.enabled false
+```
+
+### Advanced Memory Maintenance
+
+Your agent can keep two higher-level notes current in the background: **`PROJECT.md`** — durable project state (active threads, decisions, risks, next steps) — and **`USER.md`** — your reusable preferences, working style, and recurring goals. They refresh after a session only when the journals changed and a minimum interval has passed, and they are **off by default**.
+
+Turn them on by asking your agent — *"enable MemSearch's PROJECT.md and USER.md maintenance"* — and it configures them through the `memory-config` skill, which can also choose the model/provider, the interval, and custom prompts, or diagnose the current setup. Prefer editing files? The settings live under `[plugins.<agent>.project_review]` and `[plugins.<agent>.user_profile]` in your MemSearch config (both read `.memsearch/memory` and write `.memsearch/PROJECT.md` / `.memsearch/USER.md` by default).
+
+If a background maintenance task seems silent, check `.memsearch/.maintenance-state.json` or ask the `memory-config` skill to inspect it; failed runs record `last_error` and retry on the next due run because failed input digests are not marked successful.
+
+### Skills from Memory
+
+Beyond the episodic journals and the semantic `PROJECT.md` / `USER.md` notes, MemSearch grows a third memory layer — **procedural memory**: your agent turns the workflows you repeat into reusable, installable skills. You drive it entirely through your agent, in natural language — nothing to memorize:
+
+- *"Make a skill out of what we just did."* — the agent drafts a skill from the session (reading the original transcript so the steps are exact, not guessed), saves it as a candidate, and offers to install it.
+- *"What skill candidates do I have? Install the deploy one."* — the agent lists candidates and installs the one you pick into its own skill directory, where it becomes a real `/`-command.
+
+<p align="center">
+  <img width="1086" height="752" alt="MemSearch skill distillation demo" src="https://github.com/user-attachments/assets/39a90f1c-54e3-4c7a-b168-051f0e096d39">
+</p>
+
+Under the hood, candidates live in a git-tracked `.memsearch/skill-candidates/` store — diffable and revertible, and **inert until you install one** (that step is always yours). An optional background pass can also mine recurring workflows from your history on its own. Distilled skills follow the [Agent Skills](https://agentskills.io) open standard, so one capture is portable across Claude Code, Codex, Antigravity, DSH, OpenClaw, OpenCode, Pi, and other compatible agents.
+
+**Turning it on is also just a sentence:** ask your agent *"enable MemSearch skill distillation"* (or *"make it more eager"*) and it configures things through the `memory-config` skill — it's off by default. Prefer editing files? The same settings live under `[plugins.<agent>.memory_to_skill]` in your MemSearch config. Full guide: **[Skills from Memory](https://zilliztech.github.io/memsearch/home/skills-from-memory/)**.
 
 ## 🔗 Links
 
