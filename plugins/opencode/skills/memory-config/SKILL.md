@@ -133,6 +133,7 @@ config (`~/.memsearch/config.toml`) or pass explicit CLI flags instead:
 
 - provider/model/API endpoint/API key settings
 - `[llm]` and `[llm.providers.*]`
+- `[summarize]` and `[[summarize.fallback]]`
 - `[prompts]`
 - plugin automation such as `plugins.<platform>.project_review.enabled`,
   `plugins.<platform>.user_profile.enabled`, and
@@ -177,6 +178,15 @@ model = "claude-sonnet-5-5"
 api_key = "env:ANTHROPIC_API_KEY"
 
 [llm.providers.gemini]
+type = "gemini"
+model = "gemini-3-flash-preview"
+api_key = "env:GEMINI_API_KEY"
+```
+
+Optional fallbacks for `memsearch summarize`, tried in order when the plugin's named provider is rate limited, down, too slow, or returns nothing (not used by native summarizers, DSH, or Antigravity). Edit the global config file directly; `config set` cannot write this list:
+
+```toml
+[[summarize.fallback]]
 type = "gemini"
 model = "gemini-3-flash-preview"
 api_key = "env:GEMINI_API_KEY"

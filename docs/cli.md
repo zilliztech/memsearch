@@ -346,6 +346,10 @@ provider = "openai"
 | `llm.providers.<name>.model` | string | `""` | Default model for a named plugin summarization provider |
 | `llm.providers.<name>.base_url` | string | `""` | OpenAI-compatible API base URL for a named provider |
 | `llm.providers.<name>.api_key` | string | `""` | API key for a named provider (supports `env:VAR_NAME` syntax) |
+| `summarize.fallback` | list[table] | `[]` | Providers `memsearch summarize` tries after the plugin's own provider fails; edit the file to set it. See [Fallback Providers](home/configuration.md#fallback-providers) |
+| `summarize.timeout_seconds` | int | `45` | Total time for the plugin's provider plus all fallbacks (only used with `summarize.fallback`) |
+| `summarize.tier_timeout_seconds` | int | `15` | Time for one provider, including retries made by its SDK (only used with `summarize.fallback`) |
+| `summarize.attempt_timeout_seconds` | int | `10` | Time for one request (only used with `summarize.fallback`) |
 | `plugins.workbuddy.summarize.provider` | string | `""` | Named API provider for WorkBuddy capture. Empty or `native` skips capture. |
 | `plugins.claude-code.summarize.provider` | string | `""` | Claude Code summarize provider route (empty/`native` = native summarizer) |
 | `plugins.claude-code.summarize.model` | string | `""` | Claude Code native model override, or named provider model override |

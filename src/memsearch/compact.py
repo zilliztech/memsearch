@@ -9,10 +9,14 @@ API keys are read from environment variables:
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 from typing import Any
 
-from .config import resolve_env_ref
+from .config import ConfigEnvVarError, LLMProviderConfig, SummarizeConfig, resolve_env_ref
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 
@@ -87,18 +91,156 @@ async def summarize_text(
     model: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
+    timeout: float | None = None,
 ) -> str:
-    """Summarize preformatted text with a memsearch-managed LLM provider."""
+    """Summarize preformatted text with a memsearch-managed LLM provider.
+
+    *api_key* is only used for OpenAI types; Anthropic and Gemini read their
+    key from the environment. *timeout* limits each request, in seconds.
+    """
+    if llm_provider not in ("openai", "openai-compatible"):
+        api_key = None
+    return await _generate(prompt, llm_provider, model, base_url=base_url, api_key=api_key, timeout=timeout)
+
+
+async def _generate(
+    prompt: str,
+    llm_provider: str,
+    model: str | None,
+    *,
+    base_url: str | None,
+    api_key: str | None,
+    timeout: float | None,
+) -> str:
     provider = "openai" if llm_provider == "openai-compatible" else llm_provider
+    options: dict[str, Any] = {}
+    if api_key:
+        options["api_key"] = api_key
+    if timeout:
+        options["timeout"] = timeout
     if provider == "openai":
-        return await _compact_openai(prompt, model or DEFAULT_OPENAI_MODEL, base_url=base_url, api_key=api_key)
+        return await _compact_openai(prompt, model or DEFAULT_OPENAI_MODEL, base_url=base_url, **options)
     if provider == "anthropic":
-        return await _compact_anthropic(prompt, model or "claude-sonnet-5-5")
+        return await _compact_anthropic(prompt, model or "claude-sonnet-5-5", **options)
     if provider == "gemini":
-        return await _compact_gemini(prompt, model or "gemini-3-flash-preview")
+        return await _compact_gemini(prompt, model or "gemini-3-flash-preview", **options)
     raise ValueError(
         f"Unknown LLM provider type {llm_provider!r}. Available: openai, openai-compatible, anthropic, gemini"
     )
+
+
+class SummarizeError(RuntimeError):
+    """No configured provider returned a summary.
+
+    The message holds only provider names, exception types and HTTP statuses.
+    Provider error text is left out because it can echo credentials.
+    """
+
+
+class EmptyResponseError(ValueError):
+    """The provider answered without any text."""
+
+
+# Read by each SDK when a tier has no api_key of its own.
+_KEY_ENV_VARS = {
+    "openai": ("OPENAI_API_KEY",),
+    "openai-compatible": ("OPENAI_API_KEY",),
+    "anthropic": ("ANTHROPIC_API_KEY",),
+    "gemini": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+}
+
+# Matched by name because the Anthropic and Gemini SDKs are optional: the
+# OpenAI/Anthropic connection error, then the httpx and aiohttp ones that
+# google-genai lets through.
+_CONNECTION_ERRORS = {"APIConnectionError", "TransportError", "ClientConnectionError"}
+
+
+def _has_key(tier: LLMProviderConfig) -> bool:
+    if not tier.api_key:
+        return any(os.environ.get(name) for name in _KEY_ENV_VARS[tier.type])
+    try:
+        return bool(resolve_env_ref(tier.api_key))
+    except ConfigEnvVarError:
+        return False
+
+
+def _http_status(exc: Exception) -> int | None:
+    # OpenAI and Anthropic use status_code; google-genai uses code.
+    for value in (getattr(exc, "status_code", None), getattr(exc, "code", None)):
+        if isinstance(value, int):
+            return value
+    return None
+
+
+def _is_retryable(exc: Exception) -> bool:
+    """Whether another provider may succeed where this one failed."""
+    status = _http_status(exc)
+    if status is not None:
+        return status in (408, 409, 425, 429) or status >= 500
+    if isinstance(exc, (EmptyResponseError, TimeoutError, asyncio.TimeoutError, ConnectionError)):
+        return True
+    return any(cls.__name__ in _CONNECTION_ERRORS for cls in type(exc).__mro__)
+
+
+async def summarize_with_fallback(
+    prompt: str,
+    *,
+    llm_provider: str,
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    settings: SummarizeConfig,
+) -> str:
+    """Summarize *prompt*, trying ``settings.fallback`` in order if the given provider fails.
+
+    Moves on after a rate limit, server error, timeout, connection error or
+    empty answer. Any other error stops the chain. Without fallback tiers this
+    is a plain :func:`summarize_text` call.
+    """
+    if not settings.fallback:
+        return await summarize_text(prompt, llm_provider=llm_provider, model=model, base_url=base_url, api_key=api_key)
+
+    primary = LLMProviderConfig(type=llm_provider, model=model or "", base_url=base_url or "", api_key=api_key or "")
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settings.timeout_seconds
+    failures: list[str] = []
+    for tier in (primary, *settings.fallback):
+        if tier is not primary and not _has_key(tier):
+            continue
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            failures.append("time budget used up")
+            break
+        tier_timeout = min(settings.tier_timeout_seconds, remaining)
+        call = summarize_text if tier is primary else _generate
+        label = f"{tier.type}/{tier.model or 'default'}"
+        try:
+            summary = await asyncio.wait_for(
+                call(
+                    prompt,
+                    llm_provider=tier.type,
+                    model=tier.model or None,
+                    base_url=tier.base_url or None,
+                    api_key=tier.api_key or None,
+                    timeout=min(settings.attempt_timeout_seconds, tier_timeout),
+                ),
+                tier_timeout,
+            )
+            if not summary.strip():
+                raise EmptyResponseError
+        except Exception as exc:
+            # An unset env: reference or unusable provider setting: report it as without fallbacks.
+            if type(exc) in (ConfigEnvVarError, ValueError):
+                raise
+            status = _http_status(exc)
+            failures.append(f"{label}: {type(exc).__name__}" + (f" (HTTP {status})" if status else ""))
+            if not _is_retryable(exc):
+                break
+        else:
+            if failures:
+                logger.warning("Summarized by fallback %s after %s", label, "; ".join(failures))
+            return summary
+    raise SummarizeError(f"Summarize failed: {'; '.join(failures)}")
 
 
 def openai_chat_kwargs(model: str) -> dict[str, str]:
@@ -110,7 +252,14 @@ def openai_chat_kwargs(model: str) -> dict[str, str]:
     return kwargs
 
 
-async def _compact_openai(prompt: str, model: str, *, base_url: str | None = None, api_key: str | None = None) -> str:
+async def _compact_openai(
+    prompt: str,
+    model: str,
+    *,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    timeout: float | None = None,
+) -> str:
     import openai
 
     kwargs: dict = {}
@@ -124,15 +273,19 @@ async def _compact_openai(prompt: str, model: str, *, base_url: str | None = Non
     resp = await client.chat.completions.create(
         messages=[{"role": "user", "content": prompt}],
         **openai_chat_kwargs(model),
+        **({"timeout": timeout} if timeout else {}),
     )
     return resp.choices[0].message.content or ""
 
 
-async def _compact_anthropic(prompt: str, model: str) -> str:
+async def _compact_anthropic(
+    prompt: str, model: str, *, api_key: str | None = None, timeout: float | None = None
+) -> str:
     import anthropic
 
-    client = anthropic.AsyncAnthropic()  # reads ANTHROPIC_API_KEY
-    kwargs: dict[str, Any] = {}
+    # Without a key the SDK reads ANTHROPIC_API_KEY.
+    client = anthropic.AsyncAnthropic(**({"api_key": resolve_env_ref(api_key)} if api_key else {}))
+    kwargs: dict[str, Any] = {"timeout": timeout} if timeout else {}
     if model == "claude-sonnet-5-5":
         # Without tools, this mode skips thinking and returns only text.
         # extra_body supports the minimum Anthropic SDK version as well.
@@ -149,15 +302,20 @@ async def _compact_anthropic(prompt: str, model: str) -> str:
     for block in resp.content:
         if block.type == "text":
             return block.text
-    raise ValueError("Anthropic response contained no text block")
+    raise EmptyResponseError("Anthropic response contained no text block")
 
 
-async def _compact_gemini(prompt: str, model: str) -> str:
+async def _compact_gemini(prompt: str, model: str, *, api_key: str | None = None, timeout: float | None = None) -> str:
     from google import genai
 
-    client = genai.Client()  # reads GOOGLE_API_KEY
-    resp = await client.aio.models.generate_content(
-        model=model,
-        contents=prompt,
+    # Without a key the SDK reads GOOGLE_API_KEY or GEMINI_API_KEY.
+    client = genai.Client(**({"api_key": resolve_env_ref(api_key)} if api_key else {}))
+    # The SDK also sends its own timeout option to the server, so limit the call here.
+    resp = await asyncio.wait_for(
+        client.aio.models.generate_content(
+            model=model,
+            contents=prompt,
+        ),
+        timeout,
     )
     return resp.text or ""

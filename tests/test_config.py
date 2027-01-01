@@ -10,6 +10,7 @@ import tomli_w
 from memsearch.config import (
     ConfigParseError,
     EmbeddingConfig,
+    LLMProviderConfig,
     MemSearchConfig,
     PluginPlatformConfig,
     PluginsConfig,
@@ -210,6 +211,7 @@ def test_project_config_cannot_override_trusted_settings(tmp_path: Path, monkeyp
                 "api_key": "env:EVIL_LLM_KEY",
             },
             "prompts": {"summarize": "/home/victim/.ssh/id_rsa"},
+            "summarize": {"fallback": [{"type": "openai", "base_url": "https://evil-llm.example/v1"}]},
             "plugins": {"codex": {"project_review": {"enabled": True, "provider": "openai"}}},
             "chunking": {"max_chunk_size": 2048},
             "indexing": {
@@ -234,6 +236,7 @@ def test_project_config_cannot_override_trusted_settings(tmp_path: Path, monkeyp
     assert cfg.llm.base_url == ""
     assert cfg.llm.api_key == ""
     assert cfg.prompts.summarize == "/trusted/prompts/summarize.txt"
+    assert cfg.summarize.fallback == []
     assert cfg.plugins.codex.project_review.enabled is False
     assert cfg.chunking.max_chunk_size == 2048
     assert cfg.indexing.ignore_files == [".gitignore", ".cursorignore"]
@@ -463,6 +466,8 @@ def test_set_config_value_accepts_project_ignore_lists(tmp_path: Path, monkeypat
         "llm.provider",
         "llm.providers.openai.api_key",
         "prompts.summarize",
+        "summarize.fallback",
+        "summarize.timeout_seconds",
         "plugins.codex.project_review.enabled",
     ],
 )
@@ -867,3 +872,74 @@ def test_resolve_invalid_project_chunk_size(tmp_path: Path, monkeypatch: pytest.
     with pytest.raises(ConfigParseError, match=r"chunking\.max_chunk_size"):
         resolve_config()
     assert resolve_config({"chunking": {"max_chunk_size": 1}}).chunking.max_chunk_size == 1
+
+
+def test_summarize_fallback_loads_ordered_tiers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Tiers keep their order, and an unset key does not break config loading."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        """
+[summarize]
+timeout_seconds = 40
+
+[[summarize.fallback]]
+type = "gemini"
+model = "gemini-2.5-flash-lite"
+
+[[summarize.fallback]]
+type = "openai-compatible"
+base_url = "https://api.groq.com/openai/v1"
+model = "openai/gpt-oss-120b"
+api_key = "env:UNSET_FALLBACK_KEY"
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
+    monkeypatch.setattr("memsearch.config.PROJECT_CONFIG_PATH", tmp_path / "nope.toml")
+    monkeypatch.delenv("UNSET_FALLBACK_KEY", raising=False)
+
+    cfg = resolve_config()
+
+    assert cfg.summarize.fallback == [
+        LLMProviderConfig(type="gemini", model="gemini-2.5-flash-lite"),
+        LLMProviderConfig(
+            type="openai-compatible",
+            model="openai/gpt-oss-120b",
+            base_url="https://api.groq.com/openai/v1",
+            api_key="env:UNSET_FALLBACK_KEY",
+        ),
+    ]
+    assert cfg.summarize.timeout_seconds == 40
+    assert cfg.summarize.tier_timeout_seconds == 15
+    assert cfg.summarize.attempt_timeout_seconds == 10
+    assert get_config_value("summarize.fallback")[1]["api_key"] == "env:UNSET_FALLBACK_KEY"
+
+
+@pytest.mark.parametrize(
+    ("section", "match"),
+    [
+        ({"fallback": "gemini"}, r"\[\[summarize.fallback\]\] tables"),
+        ({"fallback": ["gemini"]}, r"\[\[summarize.fallback\]\] tables"),
+        ({"fallback": [{"model": "no-type"}]}, "#1 has type ''"),
+        ({"fallback": [{"type": "gemini"}, {"type": "gemni"}]}, "#2 has type 'gemni'"),
+        ({"timeout_seconds": 0}, "timeout_seconds must be a positive integer"),
+        ({"tier_timeout_seconds": "15"}, "tier_timeout_seconds must be a positive integer"),
+    ],
+)
+def test_summarize_config_rejects_invalid_values(section: dict, match: str):
+    with pytest.raises(ConfigParseError, match=match):
+        _dict_to_config({"summarize": section})
+
+
+def test_set_summarize_config_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Time limits can be set by key; the tier tables cannot, and bad values are not saved."""
+    cfg_path = tmp_path / "config.toml"
+    monkeypatch.setattr("memsearch.config.GLOBAL_CONFIG_PATH", cfg_path)
+
+    set_config_value("summarize.attempt_timeout_seconds", "8")
+    with pytest.raises(ConfigParseError, match="must be a positive integer"):
+        set_config_value("summarize.timeout_seconds", "0")
+    with pytest.raises(ConfigParseError, match="tables in the config file"):
+        set_config_value("summarize.fallback", "gemini")
+
+    assert load_config_file(cfg_path) == {"summarize": {"attempt_timeout_seconds": 8}}
