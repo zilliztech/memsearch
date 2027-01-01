@@ -116,7 +116,7 @@ The Python API defaults to OpenAI (`OPENAI_API_KEY`); pass `embedding_provider="
 Step 1 above installed the CLI for all platforms. Choose your agent below for the plugin-specific setup.
 
 <details open>
-<summary><h3>For Claude Code Users </h3></summary>
+<summary><h3>Claude Code</h3></summary>
 
 ```bash
 # Install
