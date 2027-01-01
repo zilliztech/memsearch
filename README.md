@@ -52,9 +52,55 @@
 
 ---
 
+## 📦 Installation
+
+### Step 1 — Install the CLI (required for every agent)
+
+Every agent plugin shells out to the `memsearch` CLI, so install it once before installing any plugin:
+
+```bash
+uv tool install "memsearch[onnx]"            # first-time install
+uv tool install --upgrade "memsearch[onnx]"  # upgrade an existing install
+```
+
+The `[onnx]` extra provides local ONNX embeddings (bge-m3, no API key) and is what the plugin guides assume. If your shell cannot find `memsearch` afterward, run `uv tool update-shell` and open a new terminal.
+
+<details>
+<summary><b>Other ways to install the CLI</b> (pipx, pip, other embedding providers)</summary>
+
+```bash
+pipx install "memsearch[onnx]"             # via pipx
+pipx upgrade memsearch                     # upgrade with pipx
+pip install "memsearch[onnx]"              # plain pip (recommended inside a virtualenv)
+pip install --upgrade "memsearch[onnx]"    # upgrade with pip
+```
+
+Optional embedding extras: `onnx`, `ollama`, `google`, `voyage`, `jina`, `mistral`, `local`, `anthropic`, or `all`. Combine several as `"memsearch[onnx,ollama]"`. OpenAI is the default provider and is always installed, so it needs no extra.
+
+</details>
+
+### Step 2 — Install the plugin for your agent
+
+Follow **[For Agent Users](#-for-agent-users)** below and pick your agent (Claude Code, Codex, Antigravity, DeepSeek Harness, OpenClaw, OpenCode, Pi, or WorkBuddy). Each section lists the plugin install command, how to verify capture works, and how to trigger recall.
+
+### Step 3 — Configure (optional)
+
+Defaults work out of the box: local ONNX embeddings + Milvus Lite, no extra setup. To switch embedding providers or use Zilliz Cloud / self-hosted Milvus, see [Configuration (all platforms)](#️-configuration-all-platforms) below.
+
+### Using memsearch as a Python library (Agent Developers)
+
+```bash
+uv add "memsearch[onnx]"             # via uv, adds to pyproject.toml
+pip install "memsearch[onnx]"        # inside an activated venv
+```
+
+The Python API defaults to OpenAI (`OPENAI_API_KEY`); pass `embedding_provider="onnx"` for local embeddings, or install the matching extra (e.g. `[onnx]`, `[ollama]`, `[all]`).
+
+---
+
 ## 🧑‍💻 For Agent Users
 
-Choose your agent below for installation and configuration.
+Step 1 above installed the CLI for all platforms. Choose your agent below for the plugin-specific setup.
 
 <details open>
 <summary><h3>For Claude Code Users</h3></summary>
@@ -120,10 +166,9 @@ $memory-recall what did we discuss about deployment?
 <details open>
 <summary><h3>For Antigravity Users</h3></summary>
 
-Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), sign in, then install MemSearch:
+Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), sign in, then install the MemSearch plugin (after the CLI from Step 1):
 
 ```bash
-uv tool install --upgrade "memsearch[onnx]"
 agy plugin install https://github.com/zilliztech/memsearch/tree/main/plugins/antigravity
 ```
 
@@ -136,8 +181,9 @@ Start a new Antigravity conversation in your project. Completed turns are summar
 <details open>
 <summary><h3>For DeepSeek Harness Users</h3></summary>
 
+After the CLI from Step 1, install the DSH plugin:
+
 ```bash
-uv tool install "memsearch[onnx]"
 dsh plugin --profile web add @zilliz/memsearch-dsh
 ```
 
@@ -455,39 +501,6 @@ User: "What did we discuss about batch size?"
                 │  rebuildable     │
                 └──────────────────┘
 ```
-
-### 📦 Installation
-
-```bash
-# Install as a global CLI tool — recommended when you mainly use the
-# `memsearch` command or any of the agent plugins (Claude Code, Codex,
-# DSH, OpenClaw, OpenCode, Pi, WorkBuddy), which all shell out to the CLI.
-uv tool install memsearch       # via uv
-pipx install memsearch          # via pipx
-pip install memsearch           # plain pip
-
-# Install as a project dependency — use this if you want to import
-# `memsearch` from your own Python code (e.g. via the MemSearch class).
-uv add memsearch                # via uv, adds to pyproject.toml
-pip install memsearch           # into an activated venv
-```
-
-<details>
-<summary><b>Optional embedding providers</b></summary>
-
-```bash
-# Install local ONNX support for the CLI
-uv tool install "memsearch[onnx]"
-pipx install "memsearch[onnx]"
-pip install "memsearch[onnx]"
-
-# As a project dependency
-uv add "memsearch[onnx]"
-
-# Other options: [openai], [google], [voyage], [jina], [mistral], [ollama], [local], [all]
-```
-
-</details>
 
 ### 🐍 Python API — Give Your Agent Memory
 
