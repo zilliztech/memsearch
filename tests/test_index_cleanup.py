@@ -493,3 +493,51 @@ async def test_index_with_report_captures_file_failures(tmp_path: Path) -> None:
     assert report.failed_files[0].path == str(bad)
     assert "RuntimeError: embedding provider failed" in report.failed_files[0].error
     assert str(good) in store.indexed_sources()
+
+
+@pytest.mark.asyncio
+async def test_symlinked_file_keeps_link_path_across_index_and_index_file(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    kb = root / "kb"
+    kb.mkdir()
+    outside = write_note(root / "outside.md", "# Outside\n\nexternal note\n")
+    link = kb / "link.md"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    ms, store = make_memsearch([kb])
+    assert await ms.index() == 1
+    assert store.indexed_sources() == {str(link)}
+
+    assert await ms.index_file(link) == 0
+    assert store.indexed_sources() == {str(link)}
+
+    link.unlink()
+    await ms.index()
+    assert store.indexed_sources() == set()
+    assert store.deleted_sources == [str(link)]
+
+
+@pytest.mark.asyncio
+async def test_ignoring_symlinked_file_removes_previously_indexed_chunks(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    kb = root / "kb"
+    kb.mkdir()
+    outside = write_note(root / "outside.md", "# Outside\n\nexternal note\n")
+    link = kb / "link.md"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    ms, store = make_memsearch([kb])
+    assert await ms.index() == 1
+    assert store.indexed_sources() == {str(link)}
+
+    write_note(kb / ".gitignore", "link.md\n")
+    ms._ignore_files = [".gitignore"]
+    await ms.index()
+    assert store.indexed_sources() == set()
+    assert store.deleted_sources == [str(link)]

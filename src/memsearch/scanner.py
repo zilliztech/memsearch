@@ -22,6 +22,14 @@ class ScannedFile:
     size: int
 
 
+def normalize_path(path: str | Path) -> Path:
+    """Canonicalize parent directories without following a symlink in the final component."""
+    p = Path(path).expanduser()
+    if p.name in ("", ".", ".."):
+        return p.resolve()
+    return p.parent.resolve() / p.name
+
+
 def scan_paths(
     paths: list[str | Path],
     *,
@@ -54,10 +62,11 @@ def scan_paths(
             on_error(error)
 
     for p in paths:
-        root = Path(p).expanduser().resolve()
-        if root.is_file():
-            _maybe_add(root, extensions, seen, results)
-        elif root.is_dir():
+        candidate = normalize_path(p)
+        if candidate.is_file():
+            _maybe_add(candidate, extensions, seen, results)
+        elif candidate.is_dir():
+            root = candidate.resolve()
             matcher = policy.matcher(root)
             for dirpath, dirnames, filenames in os.walk(root, onerror=handle_walk_error):
                 directory = Path(dirpath)
@@ -150,7 +159,7 @@ class _RootIgnoreMatcher:
 
     def allows_file(self, path: Path) -> bool:
         """Check a watch event using the same directory pruning as scan_paths."""
-        path = path.resolve()
+        path = normalize_path(path)
         try:
             relative_parent = path.parent.relative_to(self.root)
         except ValueError:
@@ -168,7 +177,7 @@ class _RootIgnoreMatcher:
 
     def is_ignored(self, path: Path, *, is_directory: bool = False) -> bool:
         """Return whether *path* is excluded by the currently loaded rules."""
-        path = path.resolve()
+        path = normalize_path(path)
         try:
             root_relative = path.relative_to(self.root)
         except ValueError:
@@ -215,19 +224,20 @@ def should_index_path(
     The function rebuilds matchers from disk so edits to ignore files affect
     subsequent file events without restarting the watcher.
     """
-    candidate = Path(path).expanduser().resolve()
+    candidate = normalize_path(path)
     if candidate.suffix.lower() not in extensions:
         return False
 
     policy = IgnorePolicy(ignore_files=ignore_files, exclude=exclude)
     for raw_root in roots:
-        root = Path(raw_root).expanduser().resolve()
-        if root.is_file():
-            if candidate == root:
+        root_candidate = normalize_path(raw_root)
+        if root_candidate.is_file():
+            if candidate == root_candidate:
                 return True
             continue
-        if not root.is_dir():
+        if not root_candidate.is_dir():
             continue
+        root = root_candidate.resolve()
         try:
             relative = candidate.relative_to(root)
         except ValueError:
