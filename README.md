@@ -279,7 +279,7 @@ Ask about previous decisions or debugging sessions, and OpenCode can search memo
 </details>
 
 <details>
-<summary><h3>Pi</h3></summary>
+<summary><h3>Pi (pi-coding-agent)</h3></summary>
 
 MemSearch gives Pi persistent memory across sessions. Install the extension package:
 
