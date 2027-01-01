@@ -344,6 +344,47 @@ def test_render_is_capped(tmp_path: Path) -> None:
     assert "truncated" in out
 
 
+@pytest.mark.parametrize("turn_id", ["target-turn", "target"])
+def test_transcript_cli_shows_requested_turn_after_long_context(tmp_path: Path, turn_id: str) -> None:
+    command = "cat > seed.sql <<'EOF'\n" + "INSERT INTO prices VALUES (1);\n" * 500 + "EOF"
+    p = _write(
+        tmp_path / "c.jsonl",
+        [
+            {
+                "type": "assistant",
+                "uuid": "a1",
+                "message": {
+                    "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": command}}]
+                },
+            },
+            {"type": "assistant", "uuid": "a2", "message": {"content": [{"type": "text", "text": "Seeded."}]}},
+            {"type": "user", "uuid": "target-turn", "message": {"content": "Which port does Redis use?"}},
+            {"type": "assistant", "uuid": "a3", "message": {"content": [{"type": "text", "text": "Port 6390."}]}},
+        ],
+    )
+    result = CliRunner().invoke(cli, ["transcript", str(p), "--turn", turn_id])
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("…[earlier turns truncated]\n")
+    assert "EOF\n\n### Assistant\nSeeded.\n\n### User\nWhich port does Redis use?" in result.output
+    assert result.output.rstrip().endswith("Port 6390.")
+    # Maintenance cuts command output at the same length, so the marker must fit too.
+    assert len(result.output.strip()) <= tr.MAX_RENDER_CHARS
+
+
+def test_render_cap_keeps_start_of_long_requested_turn() -> None:
+    turns = [tr.Turn("user", "u1", "earlier"), tr.Turn("user", "u2", "START " + "x" * 20_000)]
+    out = tr.format_turns(turns, "u2")
+    assert out.startswith("…[earlier turns truncated]\n\n### User\nSTART x")
+    assert out.endswith("…[transcript truncated]\n")
+    assert len(out) <= tr.MAX_RENDER_CHARS + 80
+
+
+def test_render_cap_keeps_transcript_start_without_ids() -> None:
+    turns = [tr.Turn("user", text=f"message {i} " + "x" * 5000) for i in range(4)]
+    assert tr.format_turns(turns, "u1") == tr.format_turns(turns)
+    assert tr.format_turns(turns).startswith("### User\nmessage 0 ")
+
+
 # --- Pi (pi-coding-agent) logs share the OpenClaw reader -------------------
 
 _PI_HEADER = {

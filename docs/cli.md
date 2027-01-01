@@ -807,6 +807,7 @@ $ memsearch transcript ./transcripts/session-abc123.jsonl --json-output
 
 - **Tool calls are the point.** Unlike the journal summaries, this includes the exact command for each tool call and (truncated) output — which is what makes a distilled skill accurate. See [Skills from Memory](home/skills-from-memory.md).
 - **Turn lookup.** An exact ID takes priority. For UUIDs, you can also use a unique prefix. Use the full number for numeric step IDs. If the ID is missing or the prefix matches multiple turns, the command exits with an error. Omit `--turn` to show all turns. Transcripts without per-turn IDs always show all turns.
+- **Length limit.** Text output is capped at 12,000 characters. With `--turn`, earlier context is shortened first so the requested turn stays visible. `--json-output` is not capped.
 - **Unknown formats** exit with a non-zero status and a message, so a caller can fall back to reading the file directly.
 - **Three-level progressive disclosure workflow:** `search` (L1: chunk snippet) -> `expand` (L2: full section) -> `transcript` (L3: original conversation).
 

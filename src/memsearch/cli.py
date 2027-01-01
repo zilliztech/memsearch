@@ -1710,4 +1710,4 @@ def transcript_cmd(path: str, turn: str | None, context: int, json_output: bool,
         ]
         click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
-        click.echo(transcript_mod.format_turns(turns))
+        click.echo(transcript_mod.format_turns(turns, turn))
