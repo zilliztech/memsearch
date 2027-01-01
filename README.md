@@ -115,7 +115,7 @@ The Python API defaults to OpenAI (`OPENAI_API_KEY`); pass `embedding_provider="
 
 Step 1 above installed the CLI for all platforms. Choose your agent below for the plugin-specific setup.
 
-<details open>
+<details>
 <summary><h3>Claude Code</h3></summary>
 
 ```bash
@@ -148,7 +148,7 @@ We discussed Redis caching before, what was the TTL we chose?
 
 </details>
 
-<details open>
+<details>
 <summary><h3>Codex</h3></summary>
 
 ```bash
@@ -176,7 +176,7 @@ $memory-recall what did we discuss about deployment?
 
 </details>
 
-<details open>
+<details>
 <summary><h3>Antigravity</h3></summary>
 
 Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), sign in, then install the MemSearch plugin (after the CLI from Step 1):
@@ -191,7 +191,7 @@ Start a new Antigravity conversation in your project. Completed turns are summar
 
 </details>
 
-<details open>
+<details>
 <summary><h3>DeepSeek Harness</h3></summary>
 
 After the CLI from Step 1, install the DSH plugin:
