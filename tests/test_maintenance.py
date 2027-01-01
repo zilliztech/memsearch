@@ -637,6 +637,49 @@ def test_maintenance_failure_records_state(tmp_path: Path) -> None:
     assert calls == 2
 
 
+def test_overlapping_runs_do_not_repeat_completed_profile(tmp_path: Path) -> None:
+    cfg = MemSearchConfig()
+    cfg.plugins.codex.project_review.enabled = True
+    cfg.plugins.codex.user_profile.enabled = True
+    calls = []
+
+    def runner(ctx, prompt):
+        calls.append(ctx.task)
+        if ctx.task == "project_review":
+            # A second invocation skips the locked review and finishes the profile.
+            nested = run_due_tasks(platform="codex", project_dir=tmp_path, cfg=cfg, llm_runner=runner)
+            assert [r.action for r in nested] == ["locked", "none"]
+        return '{"action": "none"}'
+
+    results = run_due_tasks(platform="codex", project_dir=tmp_path, cfg=cfg, llm_runner=runner)
+    assert [r.action for r in results] == ["none", "skip"]
+    assert calls == ["project_review", "user_profile"]
+
+
+def test_maintenance_preserves_existing_state_on_read_error(tmp_path: Path, monkeypatch) -> None:
+    cfg = MemSearchConfig()
+    cfg.plugins.codex.project_review.enabled = True
+    state = tmp_path / ".memsearch" / ".maintenance-state.json"
+    state.parent.mkdir()
+    previous = {"codex.user_profile": {"last_input_digest": "prior"}}
+    state.write_text(json.dumps(previous), encoding="utf-8")
+    read_text = Path.read_text
+
+    def fail_read(path, *args, **kwargs):
+        if path == state:
+            raise PermissionError("state temporarily unavailable")
+        return read_text(path, *args, **kwargs)
+
+    def runner(ctx, prompt):
+        # The snapshot becomes unreadable between the due check and the update.
+        monkeypatch.setattr(Path, "read_text", fail_read)
+        return '{"action": "none"}'
+
+    with pytest.raises(PermissionError, match="state temporarily unavailable"):
+        run_due_tasks(platform="codex", project_dir=tmp_path, cfg=cfg, llm_runner=runner)
+    assert json.loads(read_text(state, encoding="utf-8")) == previous
+
+
 def test_maintenance_skips_unchanged_input(tmp_path: Path) -> None:
     project = tmp_path / "repo"
     memory = project / ".memsearch" / "memory"
