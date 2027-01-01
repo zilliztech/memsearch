@@ -283,10 +283,9 @@ class MemSearch:
         if self._reranker_model and results:
             from .reranker import rerank
 
-            if self._reranker_model.startswith("jev:"):
-                results = await asyncio.to_thread(rerank, query, results, model_name=self._reranker_model, top_k=top_k)
-            else:
-                results = rerank(query, results, model_name=self._reranker_model, top_k=top_k)
+            # Every backend blocks: the remote one on HTTP, the local ones on model
+            # loading and cross-encoder inference. Keep them off the event loop.
+            results = await asyncio.to_thread(rerank, query, results, model_name=self._reranker_model, top_k=top_k)
         return results
 
     # ------------------------------------------------------------------
