@@ -155,6 +155,7 @@ class PromptsConfig:
     summarize: str = ""  # custom prompt file for plugin session summarization
     project_review: str = ""  # custom prompt file for project maintenance
     user_profile: str = ""  # custom prompt file for user profile maintenance
+    lessons: str = ""  # custom prompt file for reusable lesson extraction
     memory_to_skill: str = ""  # custom prompt file for skill distillation
 
 
@@ -225,6 +226,9 @@ class PluginPlatformConfig:
     )
     user_profile: PluginMaintenanceTaskConfig = field(
         default_factory=lambda: PluginMaintenanceTaskConfig(output_file=".memsearch/USER.md")
+    )
+    lessons: PluginMaintenanceTaskConfig = field(
+        default_factory=lambda: PluginMaintenanceTaskConfig(output_file=".memsearch/LESSONS.md")
     )
     memory_to_skill: PluginMemoryToSkillConfig = field(default_factory=PluginMemoryToSkillConfig)
 

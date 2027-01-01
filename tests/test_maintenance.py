@@ -538,7 +538,7 @@ def test_maintenance_replace_writes_output_and_state(tmp_path: Path) -> None:
 
     results = run_due_tasks(platform="codex", project_dir=project, cfg=cfg, llm_runner=fake_runner)
 
-    assert [r.action for r in results] == ["replace", "disabled"]
+    assert [r.action for r in results] == ["replace", "disabled", "disabled"]
     assert (project / ".memsearch" / "PROJECT.md").read_text(encoding="utf-8").startswith("# Project Memory")
     state = json.loads((project / ".memsearch" / ".maintenance-state.json").read_text(encoding="utf-8"))
     assert state["codex.project_review"]["last_action"] == "replace"
@@ -598,7 +598,7 @@ def test_maintenance_replace_rejects_invalid_content_without_corrupting_file(
     assert "last_input_digest" not in state["codex.project_review"]
 
     results = run_due_tasks(platform="codex", project_dir=project, cfg=cfg, llm_runner=runner)
-    assert [r.action for r in results] == ["replace", "disabled"]
+    assert [r.action for r in results] == ["replace", "disabled", "disabled"]
     assert output_file.read_text(encoding="utf-8") == "# Project Memory\n\n- Updated cleanly.\n"
 
 

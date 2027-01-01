@@ -428,7 +428,7 @@ def test_pi_is_a_native_maintenance_platform(tmp_path: Path) -> None:
     )
     # Tasks are disabled by default, so nothing runs; the platform must still be
     # accepted (previously an unknown platform raised KeyError before this point).
-    assert {r.task for r in results} == {"project_review", "user_profile"}
+    assert {r.task for r in results} == {"project_review", "user_profile", "lessons"}
     assert all(r.action == "disabled" for r in results)
     assert skill_result.action == "disabled"
     assert seen == {}
