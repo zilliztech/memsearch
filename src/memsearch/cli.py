@@ -208,9 +208,9 @@ class _MemSearchGroup(click.Group):
         _configure_cli_streams()
         try:
             return super().main(*args, **kwargs)
-        except ConfigParseError as exc:
-            # Malformed user config is a fixable mistake, not a crash: report it
-            # once for every command instead of printing a parser traceback.
+        except (ConfigParseError, ConfigEnvVarError) as exc:
+            # Malformed config or unset env: references are fixable mistakes, not
+            # crashes: report them once for every command instead of a traceback.
             click.echo(f"Configuration error: {exc}", err=True)
             raise SystemExit(1) from None
 

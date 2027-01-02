@@ -161,3 +161,79 @@ def test_config_set_reports_broken_config_without_traceback(tmp_path: Path, monk
     assert "Cannot declare ('milvus',) twice" in result.stderr
     assert "Traceback" not in result.output
     assert target.read_text().startswith("[milvus]\nuri = 'a'")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["config", "list"],
+        ["config", "list", "--resolved", "--json-output"],
+        ["config", "list", "--default-collection", "demo"],
+        ["config", "init"],
+        ["config", "init", "--project"],
+    ],
+)
+def test_config_commands_report_missing_env_var_without_traceback(args: list[str], tmp_path: Path, monkeypatch) -> None:
+    var_name = "DEFINITELY_NOT_SET_MEMSEARCH_ENV_REF"
+    monkeypatch.delenv(var_name, raising=False)
+    global_cfg = tmp_path / "config.toml"
+    project_cfg = tmp_path / ".memsearch.toml"
+    global_cfg.write_text(f'[embedding]\napi_key = "env:{var_name}"\n', encoding="utf-8")
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", global_cfg)
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_PATH", global_cfg)
+    monkeypatch.setattr(cli_module, "PROJECT_CONFIG_PATH", project_cfg)
+    monkeypatch.setattr(config_module, "PROJECT_CONFIG_PATH", project_cfg)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 1
+    assert "Configuration error:" in result.stderr
+    assert var_name in result.stderr
+    assert "Traceback" not in result.output
+    assert "Traceback" not in (result.stderr or "")
+    assert not isinstance(result.exception, ConfigEnvVarError)
+
+
+def test_config_list_global_shows_raw_unset_env_ref(tmp_path: Path, monkeypatch) -> None:
+    var_name = "DEFINITELY_NOT_SET_MEMSEARCH_ENV_REF"
+    monkeypatch.delenv(var_name, raising=False)
+    global_cfg = tmp_path / "config.toml"
+    global_cfg.write_text(f'[embedding]\napi_key = "env:{var_name}"\n', encoding="utf-8")
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", global_cfg)
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_PATH", global_cfg)
+
+    result = CliRunner().invoke(cli, ["config", "list", "--global"])
+
+    assert result.exit_code == 0
+    assert f"env:{var_name}" in result.output
+
+
+def test_skills_distill_reports_missing_provider_env_var_without_traceback(tmp_path: Path, monkeypatch) -> None:
+    var_name = "DEFINITELY_NOT_SET_MEMSEARCH_PROVIDER_KEY"
+    monkeypatch.delenv(var_name, raising=False)
+    monkeypatch.delenv("MEMSEARCH_DIR", raising=False)
+    global_cfg = tmp_path / "config.toml"
+    project_cfg = tmp_path / ".memsearch.toml"
+    memory_dir = tmp_path / ".memsearch" / "memory"
+    memory_dir.mkdir(parents=True)
+    (memory_dir / "2026-12-28.md").write_text("- Ran pytest and checked output.\n", encoding="utf-8")
+    global_cfg.write_text(
+        f'[llm.providers.p]\ntype = "openai"\nmodel = "m"\napi_key = "env:{var_name}"\n\n'
+        '[plugins.codex.memory_to_skill]\nprovider = "p"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cli_module, "GLOBAL_CONFIG_PATH", global_cfg)
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_PATH", global_cfg)
+    monkeypatch.setattr(cli_module, "PROJECT_CONFIG_PATH", project_cfg)
+    monkeypatch.setattr(config_module, "PROJECT_CONFIG_PATH", project_cfg)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["skills", "distill", "--plugin", "codex", "--force"])
+
+    assert result.exit_code == 1
+    assert "Configuration error:" in result.stderr
+    assert var_name in result.stderr
+    assert "Traceback" not in result.output
+    assert "Traceback" not in (result.stderr or "")
+    assert not isinstance(result.exception, ConfigEnvVarError)
