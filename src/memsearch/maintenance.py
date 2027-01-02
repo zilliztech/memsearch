@@ -600,7 +600,12 @@ def _parse_task_response(raw: str) -> dict[str, str]:
     text = raw.strip()
     match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
     if match:
-        text = match.group(1)
+        try:
+            _, end = json.JSONDecoder(strict=False).raw_decode(text, match.start(1))
+            whole_block = text[end:].lstrip().startswith("```")
+        except json.JSONDecodeError:
+            whole_block = False
+        text = text[match.start(1) : end] if whole_block else match.group(1)
 
     try:
         # strict=False: models often emit the markdown `content` with raw newlines
